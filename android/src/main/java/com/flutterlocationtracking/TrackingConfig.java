@@ -17,6 +17,7 @@ public final class TrackingConfig {
     private static final String KEY_IS_STATIONARY = "is_stationary";
     private static final String KEY_LAST_POINT_MS = "last_point_at_ms";
     private static final String KEY_LAST_ALERT_MS = "last_alert_at_ms";
+    private static final String KEY_SESSION_STARTED_MS = "session_started_at_ms";
 
     public final String sessionId;
     public final String deviceId;
@@ -136,14 +137,15 @@ public final class TrackingConfig {
                 filter.optDouble("movingDistanceM", 15.0),
                 filter.optDouble("angleChangeDeg", 25.0),
                 filter.optInt("stationaryIntervalS", 60),
-                filter.optDouble("normalMaxAccuracyM", 45.0),
-                filter.optDouble("fallbackMaxAccuracyM", 100.0),
-                filter.optDouble("extendedFallbackMaxAccuracyM", 150.0),
-                filter.optDouble("maxSpeedMps", 50.0),
+                filter.optDouble("normalMaxAccuracyM", 35.0),
+                filter.optDouble("fallbackMaxAccuracyM", 55.0),
+                filter.optDouble("extendedFallbackMaxAccuracyM", 75.0),
+                filter.optDouble("maxSpeedMps", 36.0),
                 filter.optDouble("minMoveSpeedMps", 0.8),
                 filter.optDouble("minMoveDistanceM", 5.0),
                 filter.optDouble("elasticityMultiplier", 1.0),
-                filter.optBoolean("disableElasticity", false)
+                filter.optBoolean("disableElasticity", false),
+                filter.optInt("maxFixAgeS", PositionFilter.DEFAULT_MAX_FIX_AGE_S)
         );
         double stationaryRadiusM = filter.optDouble("stationaryRadiusM", 35.0);
         long stopTimeoutMs = filter.optLong("stopTimeoutS", 120L) * 1000L;
@@ -263,9 +265,22 @@ public final class TrackingConfig {
                 .putBoolean(KEY_IS_TRACKING, tracking);
         if (!tracking) {
             editor.remove(KEY_LAST_ALERT_MS);
+            editor.remove(KEY_SESSION_STARTED_MS);
             editor.putBoolean(KEY_IS_STATIONARY, false);
         }
         editor.apply();
+    }
+
+    public static long getSessionStartedAtMs(Context context) {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getLong(KEY_SESSION_STARTED_MS, 0L);
+    }
+
+    public static void setSessionStartedAtMs(Context context, long tsMs) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(KEY_SESSION_STARTED_MS, tsMs)
+                .apply();
     }
 
     public static boolean isStationary(Context context) {

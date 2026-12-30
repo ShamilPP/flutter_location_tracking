@@ -208,7 +208,8 @@ public final class SyncEngine {
         }
 
         root.put("id", config.deviceId);
-        root.put("is_tracking", TrackingConfig.isTracking(context));
+        boolean isTracking = TrackingConfig.isTracking(context);
+        root.put("is_tracking", isTracking);
         root.put("gps_enabled", PowerHelper.isLocationEnabled(context));
         root.put("last_seen_at", GeoPointRecord.toIsoUtc(System.currentTimeMillis()));
 
@@ -217,9 +218,11 @@ public final class SyncEngine {
             root.put("last_longitude", lastPoint.longitude);
             root.put("last_accuracy", lastPoint.accuracy);
             root.put("last_altitude", lastPoint.altitude);
-            root.put("last_speed_mps", lastPoint.speed);
+            root.put("last_speed_mps", isTracking ? lastPoint.speed : 0.0);
             root.put("last_heading", lastPoint.heading);
-            root.put("last_is_moving", lastPoint.isMoving);
+            root.put("last_is_moving", isTracking && lastPoint.isMoving);
+        } else if (!isTracking) {
+            root.put("last_is_moving", false);
         }
         return root.toString();
     }

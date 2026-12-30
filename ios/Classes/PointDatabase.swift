@@ -91,6 +91,8 @@ final class PointDatabase {
   private var db: OpaquePointer?
   private let maxLogRows = 1000
   private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+  private var pointInsertsSincePrune = 0
+  private var logInsertsSincePrune = 0
 
   private init() {
     openDatabase()
@@ -187,7 +189,11 @@ final class PointDatabase {
 
       guard sqlite3_step(stmt) == SQLITE_DONE, sqlite3_changes(db) > 0 else { return nil }
       let rowId = sqlite3_last_insert_rowid(db)
-      pruneIfNeeded(maxQueueSize: max(500, maxQueueSize))
+      pointInsertsSincePrune += 1
+      if pointInsertsSincePrune >= 100 {
+        pointInsertsSincePrune = 0
+        pruneIfNeeded(maxQueueSize: max(500, maxQueueSize))
+      }
       return GeoPointRecord(
         id: rowId, sessionId: sessionId, deviceId: deviceId, latitude: latitude,
         longitude: longitude, accuracy: accuracy, altitude: altitude, speed: speed,
@@ -287,7 +293,11 @@ final class PointDatabase {
       sqlite3_bind_text(stmt, 4, message, -1, transient)
       sqlite3_step(stmt)
       sqlite3_finalize(stmt)
-      exec("DELETE FROM logs WHERE id NOT IN (SELECT id FROM logs ORDER BY id DESC LIMIT \(maxLogRows));")
+      logInsertsSincePrune += 1
+      if logInsertsSincePrune >= 50 {
+        logInsertsSincePrune = 0
+        exec("DELETE FROM logs WHERE id NOT IN (SELECT id FROM logs ORDER BY id DESC LIMIT \(maxLogRows));")
+      }
     }
   }
 

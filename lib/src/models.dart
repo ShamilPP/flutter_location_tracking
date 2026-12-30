@@ -63,6 +63,10 @@ class FilterConfig {
   /// Disables speed-based distance elasticity when true.
   final bool disableElasticity;
 
+  /// Maximum allowed age of an OS-delivered GPS fix (seconds).
+  /// Older cached fixes are rejected to prevent snap-back jumps.
+  final int maxFixAgeS;
+
   const FilterConfig({
     this.movingIntervalS = 10,
     this.movingDistanceM = 15.0,
@@ -70,14 +74,15 @@ class FilterConfig {
     this.stationaryIntervalS = 60,
     this.stationaryRadiusM = 35.0,
     this.stopTimeoutS = 120,
-    this.normalMaxAccuracyM = 45.0,
-    this.fallbackMaxAccuracyM = 100.0,
-    this.extendedFallbackMaxAccuracyM = 150.0,
-    this.maxSpeedMps = 50.0,
+    this.normalMaxAccuracyM = 35.0,
+    this.fallbackMaxAccuracyM = 55.0,
+    this.extendedFallbackMaxAccuracyM = 75.0,
+    this.maxSpeedMps = 36.0,
     this.minMoveSpeedMps = 0.8,
     this.minMoveDistanceM = 5.0,
     this.elasticityMultiplier = 1.0,
     this.disableElasticity = false,
+    this.maxFixAgeS = 15,
   });
 
   /// High-frequency configuration suitable for testing or delivery dispatch.
@@ -88,14 +93,15 @@ class FilterConfig {
         stationaryIntervalS = 10,
         stationaryRadiusM = 30.0,
         stopTimeoutS = 90,
-        normalMaxAccuracyM = 45.0,
-        fallbackMaxAccuracyM = 100.0,
-        extendedFallbackMaxAccuracyM = 150.0,
-        maxSpeedMps = 150.0,
+        normalMaxAccuracyM = 35.0,
+        fallbackMaxAccuracyM = 55.0,
+        extendedFallbackMaxAccuracyM = 75.0,
+        maxSpeedMps = 36.0,
         minMoveSpeedMps = 0.8,
         minMoveDistanceM = 4.0,
         elasticityMultiplier = 1.0,
-        disableElasticity = true;
+        disableElasticity = true,
+        maxFixAgeS = 15;
 
   Map<String, dynamic> toMap() => {
         'movingIntervalS': movingIntervalS,
@@ -112,6 +118,7 @@ class FilterConfig {
         'minMoveDistanceM': minMoveDistanceM,
         'elasticityMultiplier': elasticityMultiplier,
         'disableElasticity': disableElasticity,
+        'maxFixAgeS': maxFixAgeS,
       };
 }
 

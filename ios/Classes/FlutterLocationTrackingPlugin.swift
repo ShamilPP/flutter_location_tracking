@@ -10,7 +10,9 @@ public class FlutterLocationTrackingPlugin: NSObject, FlutterPlugin, FlutterStre
   private static let eventChannelName = "flutter_location_tracking/events"
   private static let trackingKey = "flt_is_tracking"
   private static let configKey = "flt_config_json"
+  private static let sessionStartedKey = "flt_session_started_ms"
   private static let stationaryRegionId = "flt_stationary_region"
+  private static let maxBatchesPerRun = 10
 
   private var eventSink: FlutterEventSink?
   private let locationManager = CLLocationManager()
@@ -20,6 +22,8 @@ public class FlutterLocationTrackingPlugin: NSObject, FlutterPlugin, FlutterStre
   private var configDict: [String: Any] = [:]
   private var filterParams = PositionFilter.Params()
   private var motionMachine = MotionStateMachine(stationaryRadiusM: 35, stopTimeoutMs: 120_000, minMoveSpeedMps: 0.8)
+  private let spikeGuard = PositionFilter.SpikeGuard()
+  private var sessionStartedAtMs: Int64 = 0
   private var lastAcceptedAtMs: Int64 = 0
   private var lastSyncMs: Int64 = 0
   private var syncInFlight = false
@@ -88,6 +92,7 @@ public class FlutterLocationTrackingPlugin: NSObject, FlutterPlugin, FlutterStre
       stopTimeoutMs: timeoutS * 1000,
       minMoveSpeedMps: filterParams.minMoveSpeedMps
     )
+    sessionStartedAtMs = Int64(UserDefaults.standard.double(forKey: Self.sessionStartedKey))
   }
 
   private var sessionId: String { (configDict["sessionId"] as? String) ?? "" }
@@ -130,8 +135,13 @@ public class FlutterLocationTrackingPlugin: NSObject, FlutterPlugin, FlutterStre
         saveConfig(args)
         applyConfig(args)
       }
+      let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
       UserDefaults.standard.set(true, forKey: Self.trackingKey)
-      lastAcceptedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
+      UserDefaults.standard.set(Double(nowMs), forKey: Self.sessionStartedKey)
+      sessionStartedAtMs = nowMs
+      lastAcceptedAtMs = nowMs
+      spikeGuard.reset()
+      motionMachine.reset()
       locationManager.desiredAccuracy = kCLLocationAccuracyBest
       locationManager.startUpdatingLocation()
       locationManager.startMonitoringSignificantLocationChanges()
@@ -142,6 +152,8 @@ public class FlutterLocationTrackingPlugin: NSObject, FlutterPlugin, FlutterStre
     case "stop":
       let flush = ((call.arguments as? [String: Any])?["flushBeforeStop"] as? Bool) ?? true
       UserDefaults.standard.set(false, forKey: Self.trackingKey)
+      UserDefaults.standard.removeObject(forKey: Self.sessionStartedKey)
+      spikeGuard.reset()
       heartbeatTimer?.invalidate()
       heartbeatTimer = nil
       clearStationaryRegion()
@@ -218,35 +230,32 @@ public class FlutterLocationTrackingPlugin: NSObject, FlutterPlugin, FlutterStre
     guard region.identifier == Self.stationaryRegionId, UserDefaults.standard.bool(forKey: Self.trackingKey) else { return }
     db.appendLog(level: "INFO", event: "STATIONARY_EXIT", message: "Waking high-accuracy GPS")
     motionMachine.reset()
+    spikeGuard.reset()
     locationManager.desiredAccuracy = kCLLocationAccuracyBest
     locationManager.startUpdatingLocation()
     emit(["type": "motion", "state": "moving"])
   }
 
   public func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-    guard UserDefaults.standard.bool(forKey: Self.trackingKey), let loc = locations.last else { return }
+    guard UserDefaults.standard.bool(forKey: Self.trackingKey), !locations.isEmpty else { return }
+    let sorted = locations.sorted { $0.timestamp < $1.timestamp }
+    for loc in sorted {
+      processLocation(loc)
+    }
+  }
+
+  private func processLocation(_ loc: CLLocation) {
+    // CoreLocation marks invalid coordinates with negative horizontalAccuracy.
+    guard loc.horizontalAccuracy >= 0 else {
+      db.appendLog(level: "INFO", event: "FIX_REJECTED", message: "invalid_accuracy")
+      return
+    }
     let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-    let tsMs = Int64(loc.timestamp.timeIntervalSince1970 * 1000)
+    let rawTsMs = Int64(loc.timestamp.timeIntervalSince1970 * 1000)
+    let fixAgeMs = max(0, nowMs - rawTsMs)
+    let tsMs = PositionFilter.clampTimestampMs(rawTimeMs: rawTsMs, nowWallMs: nowMs)
     let speed = max(0, loc.speed)
     let heading = max(0, loc.course)
-
-    let (motionState, changed) = motionMachine.update(
-      lat: loc.coordinate.latitude,
-      lng: loc.coordinate.longitude,
-      speedMps: speed,
-      timestampMs: tsMs
-    )
-    if changed {
-      emit(["type": "motion", "state": motionState.rawValue])
-      db.appendLog(level: "INFO", event: "MOTION_CHANGE", message: motionState.rawValue)
-      if motionState == .stationary {
-        setStationaryRegion(center: loc.coordinate)
-        locationManager.desiredAccuracy = kCLLocationAccuracyHundredMeters
-      } else {
-        clearStationaryRegion()
-        locationManager.desiredAccuracy = kCLLocationAccuracyBest
-      }
-    }
 
     let last = db.getLastPoint(sessionId: sessionId)
     let staleS = lastAcceptedAtMs > 0 ? max(0, Int((nowMs - lastAcceptedAtMs) / 1000)) : 0
@@ -259,31 +268,93 @@ public class FlutterLocationTrackingPlugin: NSObject, FlutterPlugin, FlutterStre
       lastTimestampMs: last?.recordedAtMs ?? 0,
       latitude: loc.coordinate.latitude,
       longitude: loc.coordinate.longitude,
-      accuracy: max(0, loc.horizontalAccuracy),
+      accuracy: loc.horizontalAccuracy,
       speed: speed,
       heading: heading,
       timestampMs: tsMs,
       staleSeconds: staleS,
-      currentlyStationary: motionMachine.isStationary
+      currentlyStationary: motionMachine.isStationary,
+      fixAgeMs: fixAgeMs,
+      sessionStartMs: sessionStartedAtMs
     )
     guard eval.accepted else { return }
+
+    let candidate = PositionFilter.FixSample(
+      latitude: loc.coordinate.latitude,
+      longitude: loc.coordinate.longitude,
+      accuracy: loc.horizontalAccuracy,
+      altitude: loc.altitude,
+      speed: eval.speedMps,
+      heading: eval.headingDeg,
+      timestampMs: tsMs,
+      isMock: false,
+      provider: "corelocation"
+    )
+    let decision = spikeGuard.process(
+      params: filterParams,
+      hasAnchor: last != nil,
+      anchorLat: last?.latitude ?? 0,
+      anchorLng: last?.longitude ?? 0,
+      anchorTsMs: last?.recordedAtMs ?? 0,
+      candidate: candidate
+    )
+    if decision.droppedPending {
+      db.appendLog(level: "INFO", event: "SPIKE_DROPPED", message: "boomerang/outlier dropped")
+    }
+    if decision.holdCurrent { return }
+    if let first = decision.emitFirst {
+      commitSample(first, nowMs: nowMs)
+    }
+    if let second = decision.emitSecond {
+      commitSample(second, nowMs: nowMs)
+    }
+  }
+
+  private func commitSample(_ sample: PositionFilter.FixSample, nowMs: Int64) {
+    let last = db.getLastPoint(sessionId: sessionId)
+    if let l = last, sample.timestampMs < l.recordedAtMs { return }
+    let rawDist = last.map { PositionFilter.distanceMeters($0.latitude, $0.longitude, sample.latitude, sample.longitude) } ?? 0.0
+    let noiseFloorM = max(filterParams.minMoveDistanceM, min(sample.accuracy * 0.75, 20.0))
+    let isMoving = last == nil
+      ? sample.speed >= filterParams.minMoveSpeedMps
+      : (rawDist >= noiseFloorM || sample.speed >= filterParams.minMoveSpeedMps)
+    let acceptedDist = isMoving ? rawDist : 0.0
 
     guard let saved = db.insertPoint(
       sessionId: sessionId,
       deviceId: deviceId,
-      latitude: loc.coordinate.latitude,
-      longitude: loc.coordinate.longitude,
-      accuracy: max(0, loc.horizontalAccuracy),
-      altitude: loc.altitude,
-      speed: eval.speedMps,
-      heading: eval.headingDeg,
-      isMoving: eval.isMoving,
-      isMock: false,
-      distanceFromPrevM: eval.distanceFromPrevM,
-      recordedAtMs: tsMs,
-      provider: "corelocation",
+      latitude: sample.latitude,
+      longitude: sample.longitude,
+      accuracy: sample.accuracy,
+      altitude: sample.altitude,
+      speed: sample.speed,
+      heading: sample.heading,
+      isMoving: isMoving,
+      isMock: sample.isMock,
+      distanceFromPrevM: acceptedDist,
+      recordedAtMs: sample.timestampMs,
+      provider: sample.provider,
       maxQueueSize: maxQueueSize
     ) else { return }
+
+    // Update motion state ONLY after validation so spikes never poison the stationary anchor.
+    let (motionState, changed) = motionMachine.update(
+      lat: sample.latitude,
+      lng: sample.longitude,
+      speedMps: sample.speed,
+      timestampMs: sample.timestampMs
+    )
+    if changed {
+      emit(["type": "motion", "state": motionState.rawValue])
+      db.appendLog(level: "INFO", event: "MOTION_CHANGE", message: motionState.rawValue)
+      if motionState == .stationary {
+        setStationaryRegion(center: CLLocationCoordinate2D(latitude: sample.latitude, longitude: sample.longitude))
+        locationManager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+      } else {
+        clearStationaryRegion()
+        locationManager.desiredAccuracy = kCLLocationAccuracyBest
+      }
+    }
 
     lastAcceptedAtMs = nowMs
     var payload = saved.toDictionary()
@@ -324,8 +395,29 @@ public class FlutterLocationTrackingPlugin: NSObject, FlutterPlugin, FlutterStre
 
       var lastPoint = self.db.getLastPoint(sessionId: self.sessionId)
       if !urlStr.isEmpty {
-        let batch = self.db.getUnsyncedPoints(limit: batchSize)
-        if !batch.isEmpty {
+        var sentAny = false
+        for _ in 0..<Self.maxBatchesPerRun {
+          let batch = self.db.getUnsyncedPoints(limit: batchSize)
+          if batch.isEmpty {
+            if !sentAny && UserDefaults.standard.bool(forKey: Self.trackingKey) && mode.lowercased() == "envelope" {
+              let hbBody: [String: Any] = [
+                "device_id": self.deviceId,
+                "session_id": self.sessionId,
+                "is_tracking": true,
+                "gps_enabled": CLLocationManager.locationServicesEnabled(),
+                "power_save_on": ProcessInfo.processInfo.isLowPowerModeEnabled,
+                "sent_at": GeoPointRecord.isoUtc(nowMs),
+                "points": [],
+              ]
+              group.enter()
+              self.postJson(urlStr: urlStr, body: hbBody, headers: headers, tag: "SYNC_HEARTBEAT") { ok in
+                if !ok { allOk = false }
+                group.leave()
+              }
+              group.wait()
+            }
+            break
+          }
           let bodyObj: Any = mode.lowercased() == "array"
             ? batch.map { $0.toRestRowJson(fieldMap: fieldMap) }
             : [
@@ -337,8 +429,10 @@ public class FlutterLocationTrackingPlugin: NSObject, FlutterPlugin, FlutterStre
                 "sent_at": GeoPointRecord.isoUtc(nowMs),
                 "points": batch.map { $0.toEnvelopeJson() },
               ]
+          var batchOk = false
           group.enter()
           self.postJson(urlStr: urlStr, body: bodyObj, headers: headers, tag: "SYNC_BATCH") { ok in
+            batchOk = ok
             if ok {
               self.db.markPointsSynced(batch.map { $0.id })
               lastPoint = batch.last
@@ -347,14 +441,19 @@ public class FlutterLocationTrackingPlugin: NSObject, FlutterPlugin, FlutterStre
             }
             group.leave()
           }
+          group.wait()
+          if !batchOk { break }
+          sentAny = true
+          if batch.count < batchSize { break }
         }
       }
 
       if !statusUrl.isEmpty {
+        let isTrackingNow = UserDefaults.standard.bool(forKey: Self.trackingKey)
         let statusHeaders = (self.syncConfig["statusWebhookHeaders"] as? [String: String]) ?? [:]
         var body = (self.syncConfig["statusWebhookExtra"] as? [String: Any]) ?? [:]
         body["id"] = self.deviceId
-        body["is_tracking"] = UserDefaults.standard.bool(forKey: Self.trackingKey)
+        body["is_tracking"] = isTrackingNow
         body["gps_enabled"] = CLLocationManager.locationServicesEnabled()
         body["last_seen_at"] = GeoPointRecord.isoUtc(nowMs)
         if let lp = lastPoint {
@@ -362,18 +461,19 @@ public class FlutterLocationTrackingPlugin: NSObject, FlutterPlugin, FlutterStre
           body["last_longitude"] = lp.longitude
           body["last_accuracy"] = lp.accuracy
           body["last_altitude"] = lp.altitude
-          body["last_speed_mps"] = lp.speed
+          body["last_speed_mps"] = isTrackingNow ? lp.speed : 0.0
           body["last_heading"] = lp.heading
-          body["last_is_moving"] = lp.isMoving
+          body["last_is_moving"] = isTrackingNow && lp.isMoving
+        } else if !isTrackingNow {
+          body["last_is_moving"] = false
         }
         group.enter()
         self.postJson(urlStr: statusUrl, body: body, headers: statusHeaders, tag: "STATUS_WEBHOOK") { ok in
           if !ok { allOk = false }
           group.leave()
         }
+        group.wait()
       }
-
-      group.wait()
       let intervalS = (self.syncConfig["intervalS"] as? NSNumber)?.int64Value ?? 30
       if allOk {
         self.syncFailures = 0

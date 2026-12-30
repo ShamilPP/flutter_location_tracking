@@ -20,6 +20,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import androidx.core.app.NotificationCompat;
 
@@ -90,9 +91,11 @@ public final class TrackingService extends Service {
     private volatile long lastHeartbeatEmitMs = 0L;
     private volatile long sessionPointsCount = 0L;
     private volatile double sessionDistanceM = 0.0;
+    private volatile String activeSessionId = "";
+    private volatile long sessionStartedAtMs = 0L;
+    private final PositionFilter.SpikeGuard spikeGuard = new PositionFilter.SpikeGuard();
     private String lastHealthKey = "";
     private boolean heartbeatScheduled = false;
-    private static final long MAX_CLOCK_SKEW_MS = 10 * 60_000L;
 
     private final Runnable heartbeatRunnable = new Runnable() {
         @Override
@@ -180,20 +183,43 @@ public final class TrackingService extends Service {
             return START_NOT_STICKY;
         }
 
+        // Reset in-memory session state whenever a new session starts in a live process.
+        final String incomingSessionId = config.sessionId != null ? config.sessionId : "";
+        final boolean sessionChanged = !incomingSessionId.equals(activeSessionId);
+        if (sessionChanged) {
+            activeSessionId = incomingSessionId;
+            sessionPointsCount = 0L;
+            sessionDistanceM = 0.0;
+            lastAcceptedAtMs = 0L;
+            lastRawFixEventMs = 0L;
+            lastProviderSwitchMs = 0L;
+            lastHeartbeatEmitMs = 0L;
+            spikeGuard.reset();
+            motionMachine = new MotionStateMachine(
+                    config.stationaryRadiusM,
+                    config.stopTimeoutMs,
+                    config.filterParams.minMoveSpeedMps
+            );
+            long storedStart = TrackingConfig.getSessionStartedAtMs(this);
+            sessionStartedAtMs = storedStart > 0L ? storedStart : System.currentTimeMillis();
+        }
+
         // Load cumulative stats off main thread so low-end eMMC flash cannot cause ANR.
-        final String activeSessionId = config.sessionId;
-        dbExecutor.execute(() -> {
-            PointDatabase.SessionStats stats = db.getSessionStats(activeSessionId);
-            sessionPointsCount = stats.pointsCount;
-            sessionDistanceM = stats.totalDistanceM;
-            db.appendLog("INFO", "SERVICE_STARTED", "session=" + activeSessionId + " restoredPts=" + stats.pointsCount);
-            if (stats.pointsCount > 0) {
-                handler.post(() -> updateNotification(
-                        config.notificationTitle + " • " + formatDistance(sessionDistanceM),
-                        sessionPointsCount + " pts • Active"
-                ));
-            }
-        });
+        final String activeSid = activeSessionId;
+        if (dbExecutor != null && !dbExecutor.isShutdown()) {
+            dbExecutor.execute(() -> {
+                PointDatabase.SessionStats stats = db.getSessionStats(activeSid);
+                sessionPointsCount = stats.pointsCount;
+                sessionDistanceM = stats.totalDistanceM;
+                db.appendLog("INFO", "SERVICE_STARTED", "session=" + activeSid + " restoredPts=" + stats.pointsCount);
+                if (stats.pointsCount > 0) {
+                    handler.post(() -> updateNotification(
+                            config.notificationTitle + " • " + formatDistance(sessionDistanceM),
+                            sessionPointsCount + " pts • Active"
+                    ));
+                }
+            });
+        }
 
         if (motionMachine == null) {
             motionMachine = new MotionStateMachine(
@@ -321,6 +347,7 @@ public final class TrackingService extends Service {
             if (motionMachine != null) {
                 motionMachine.reset();
             }
+            spikeGuard.reset();
             Map<String, Object> m = new HashMap<>();
             m.put("type", "motion");
             m.put("state", "moving");
@@ -397,9 +424,16 @@ public final class TrackingService extends Service {
                     @Override
                     public void onLocationResult(LocationResult result) {
                         if (result == null) return;
-                        Location loc = result.getLastLocation();
-                        if (loc != null) {
-                            handleLocation(loc, "fused");
+                        java.util.List<Location> list = result.getLocations();
+                        if (list == null || list.isEmpty()) {
+                            Location loc = result.getLastLocation();
+                            if (loc != null) handleLocation(loc, "fused");
+                            return;
+                        }
+                        java.util.List<Location> ordered = new java.util.ArrayList<>(list);
+                        ordered.sort((a, b) -> Long.compare(a.getTime(), b.getTime()));
+                        for (Location loc : ordered) {
+                            if (loc != null) handleLocation(loc, "fused");
                         }
                     }
                 };
@@ -479,27 +513,36 @@ public final class TrackingService extends Service {
 
     private void handleLocation(Location loc, String provider) {
         if (config == null || !TrackingConfig.isTracking(this)) return;
+        if (dbExecutor == null || dbExecutor.isShutdown()) return;
         final long nowWall = System.currentTimeMillis();
         lastRawFixEventMs = nowWall;
 
         final double lat = loc.getLatitude();
         final double lng = loc.getLongitude();
-        final double accuracy = loc.hasAccuracy() ? loc.getAccuracy() : 0.0;
+        // Treat missing accuracy as invalid instead of 0.0 (perfect GPS).
+        final double accuracy = loc.hasAccuracy() ? loc.getAccuracy() : -1.0;
         final double altitude = loc.hasAltitude() ? loc.getAltitude() : 0.0;
         final double speed = loc.hasSpeed() ? loc.getSpeed() : 0.0;
         final double heading = loc.hasBearing() ? loc.getBearing() : 0.0;
         final long rawTime = loc.getTime();
-        // Clamp wildly skewed RTC / GPS week-rollover timestamps to wall clock.
-        final long tsMs = (rawTime > 0 && Math.abs(rawTime - nowWall) <= MAX_CLOCK_SKEW_MS)
-                ? rawTime
-                : nowWall;
+        final long tsMs = PositionFilter.clampTimestampMs(rawTime, nowWall);
+        final long elapsedNanos = loc.getElapsedRealtimeNanos();
+        final long fixAgeMs = elapsedNanos > 0L
+                ? Math.max(0L, (SystemClock.elapsedRealtimeNanos() - elapsedNanos) / 1_000_000L)
+                : (rawTime > 0L ? Math.max(0L, nowWall - rawTime) : -1L);
         final boolean mocked = isLocationMocked(loc);
         final TrackingConfig cfg = config;
+        final long sessStartMs = sessionStartedAtMs;
 
         // Offload SQLite reads/writes off main thread to prevent ANRs on low-end eMMC flash.
-        dbExecutor.execute(() -> processLocationBackground(
-                cfg, lat, lng, accuracy, altitude, speed, heading, tsMs, nowWall, mocked, provider
-        ));
+        try {
+            dbExecutor.execute(() -> processLocationBackground(
+                    cfg, lat, lng, accuracy, altitude, speed, heading, tsMs, nowWall,
+                    fixAgeMs, sessStartMs, mocked, provider
+            ));
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+            // Service is shutting down.
+        }
     }
 
     private void processLocationBackground(
@@ -512,26 +555,14 @@ public final class TrackingService extends Service {
             double heading,
             long tsMs,
             long nowWall,
+            long fixAgeMs,
+            long sessStartMs,
             boolean mocked,
             String provider
     ) {
         if (!TrackingConfig.isTracking(this)) return;
         if (mocked) {
             db.appendLog("WARN", "MOCK_LOCATION", "provider=" + provider);
-        }
-
-        MotionStateMachine.Transition transition = motionMachine.update(lat, lng, speed, tsMs);
-        if (transition.changed) {
-            Map<String, Object> m = new HashMap<>();
-            m.put("type", "motion");
-            m.put("state", transition.state == MotionStateMachine.State.STATIONARY ? "stationary" : "moving");
-            emit(m);
-            db.appendLog("INFO", "MOTION_CHANGE", transition.state.name());
-            handler.post(() -> {
-                if (TrackingConfig.isTracking(this) && !stoppedDueToDenial) {
-                    startLocationUpdates(usingRawManager);
-                }
-            });
         }
 
         GeoPointRecord last = db.getLastPoint(cfg.sessionId);
@@ -553,36 +584,107 @@ public final class TrackingService extends Service {
                 heading,
                 tsMs,
                 staleSeconds,
-                motionMachine.isStationary()
+                motionMachine.isStationary(),
+                fixAgeMs,
+                sessStartMs
         );
 
         if (!eval.accepted) {
+            if ("low_accuracy".equals(eval.rejectReason)
+                    || "teleport_spike".equals(eval.rejectReason)
+                    || "speed_mismatch".equals(eval.rejectReason)
+                    || "speed_ratio_spike".equals(eval.rejectReason)
+                    || "static_drift".equals(eval.rejectReason)
+                    || "stale_fix".equals(eval.rejectReason)
+                    || "out_of_order".equals(eval.rejectReason)
+                    || "pre_session_fix".equals(eval.rejectReason)) {
+                db.appendLog("INFO", "FIX_REJECTED", eval.rejectReason + " acc=" + Math.round(accuracy));
+            }
             return;
         }
+
+        // 1-point boomerang spike confirmation buffer (eliminates A -> fake B -> A triangles).
+        PositionFilter.FixSample candidate = new PositionFilter.FixSample(
+                lat, lng, accuracy, altitude, eval.speedMps, eval.headingDeg, tsMs, mocked, provider
+        );
+        PositionFilter.SpikeDecision decision = spikeGuard.process(
+                cfg.filterParams,
+                last != null,
+                last != null ? last.latitude : 0.0,
+                last != null ? last.longitude : 0.0,
+                last != null ? last.recordedAtMs : 0L,
+                candidate
+        );
+        if (decision.droppedPending) {
+            db.appendLog("INFO", "SPIKE_DROPPED", "boomerang/outlier dropped by confirmation buffer");
+        }
+        if (decision.holdCurrent) {
+            return;
+        }
+
+        if (decision.emitFirst != null) {
+            commitAcceptedSample(cfg, decision.emitFirst, nowWall);
+        }
+        if (decision.emitSecond != null) {
+            commitAcceptedSample(cfg, decision.emitSecond, nowWall);
+        }
+    }
+
+    private void commitAcceptedSample(TrackingConfig cfg, PositionFilter.FixSample sample, long nowWall) {
+        GeoPointRecord last = db.getLastPoint(cfg.sessionId);
+        if (last != null && sample.timestampMs < last.recordedAtMs) {
+            return;
+        }
+        double rawDist = last != null
+                ? PositionFilter.distanceMeters(last.latitude, last.longitude, sample.latitude, sample.longitude)
+                : 0.0;
+        double noiseFloorM = Math.max(cfg.filterParams.minMoveDistanceM, Math.min(sample.accuracy * 0.75, 20.0));
+        boolean isMoving = last == null
+                ? sample.speed >= cfg.filterParams.minMoveSpeedMps
+                : (rawDist >= noiseFloorM || sample.speed >= cfg.filterParams.minMoveSpeedMps);
+        double acceptedDist = isMoving ? rawDist : 0.0;
 
         GeoPointRecord saved = db.insertPoint(
                 cfg.sessionId,
                 cfg.deviceId,
-                lat,
-                lng,
-                accuracy,
-                altitude,
-                eval.speedMps,
-                eval.headingDeg,
-                eval.isMoving,
-                mocked,
-                eval.distanceFromPrevM,
-                tsMs,
-                provider,
+                sample.latitude,
+                sample.longitude,
+                sample.accuracy,
+                sample.altitude,
+                sample.speed,
+                sample.heading,
+                isMoving,
+                sample.mocked,
+                acceptedDist,
+                sample.timestampMs,
+                sample.provider,
                 cfg.maxQueueSize
         );
         if (saved == null) {
             return;
         }
 
+        // Update MotionStateMachine ONLY with validated, accepted points so bad fixes
+        // can never poison the stationary anchor or break GPS sleep.
+        MotionStateMachine.Transition transition = motionMachine.update(
+                sample.latitude, sample.longitude, sample.speed, sample.timestampMs
+        );
+        if (transition.changed) {
+            Map<String, Object> m = new HashMap<>();
+            m.put("type", "motion");
+            m.put("state", transition.state == MotionStateMachine.State.STATIONARY ? "stationary" : "moving");
+            emit(m);
+            db.appendLog("INFO", "MOTION_CHANGE", transition.state.name());
+            handler.post(() -> {
+                if (TrackingConfig.isTracking(this) && !stoppedDueToDenial) {
+                    startLocationUpdates(usingRawManager);
+                }
+            });
+        }
+
         lastAcceptedAtMs = nowWall;
         sessionPointsCount++;
-        sessionDistanceM += eval.distanceFromPrevM;
+        sessionDistanceM += acceptedDist;
         TrackingConfig.setLastPointAtMs(this, nowWall);
         TrackingWatchdog.clearAlert(this);
 
@@ -590,7 +692,7 @@ public final class TrackingService extends Service {
         final double distNow = sessionDistanceM;
         handler.post(() -> updateNotification(
                 cfg.notificationTitle + " • " + formatDistance(distNow),
-                ptsNow + " pts • " + (eval.isMoving ? "Moving" : (gpsSleeping ? "Stationary (Low Power)" : "Stationary"))
+                ptsNow + " pts • " + (isMoving ? "Moving" : (gpsSleeping ? "Stationary (Low Power)" : "Stationary"))
         ));
 
         Map<String, Object> event = saved.toMap();
@@ -673,7 +775,7 @@ public final class TrackingService extends Service {
                 if (lastKnown == null) {
                     lastKnown = locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
                 }
-                if (lastKnown != null && (now - lastKnown.getTime()) < 60_000L) {
+                if (lastKnown != null && (now - lastKnown.getTime()) < Math.max(20_000L, config.filterParams.maxFixAgeS * 1000L)) {
                     handleLocation(lastKnown, "last_known");
                 }
             } catch (Exception ignored) {}

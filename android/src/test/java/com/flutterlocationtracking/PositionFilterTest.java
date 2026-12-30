@@ -45,16 +45,24 @@ public class PositionFilterTest {
         PositionFilter.Params p = PositionFilter.Params.defaults();
         PositionFilter.Evaluation fresh = PositionFilter.evaluate(
                 p, true, BASE_LAT, BASE_LNG, 0, 1_000_000L,
-                BASE_LAT + 0.0003, BASE_LNG, 80.0, 2.0, 0.0, 1_015_000L, 10, false
+                BASE_LAT + 0.0003, BASE_LNG, 50.0, 2.0, 0.0, 1_015_000L, 10, false
         );
         assertFalse(fresh.accepted);
         assertEquals("low_accuracy", fresh.rejectReason);
 
         PositionFilter.Evaluation stale = PositionFilter.evaluate(
                 p, true, BASE_LAT, BASE_LNG, 0, 1_000_000L,
-                BASE_LAT + 0.0003, BASE_LNG, 80.0, 2.0, 0.0, 1_040_000L, 40, false
+                BASE_LAT + 0.0003, BASE_LNG, 50.0, 2.0, 0.0, 1_040_000L, 40, false
         );
         assertTrue(stale.accepted);
+
+        // Coarse cell-tower fix (100m) must stay rejected even when stale >= 60s.
+        PositionFilter.Evaluation cellTower = PositionFilter.evaluate(
+                p, true, BASE_LAT, BASE_LNG, 0, 1_000_000L,
+                BASE_LAT + 0.0003, BASE_LNG, 100.0, 0.0, 0.0, 1_070_000L, 70, false
+        );
+        assertFalse(cellTower.accepted);
+        assertEquals("low_accuracy", cellTower.rejectReason);
     }
 
     @Test
@@ -153,12 +161,118 @@ public class PositionFilterTest {
         assertFalse(badLng.accepted);
         assertEquals("invalid_coords", badLng.rejectReason);
 
-        // Timestamp going backwards by 5s should clamp delta to 0 (not throw or produce negative delta).
+        // Timestamp going backwards by 5s must be rejected as out_of_order.
         PositionFilter.Evaluation backwards = PositionFilter.evaluate(
                 p, true, BASE_LAT, BASE_LNG, 0, 1_010_000L,
                 BASE_LAT, BASE_LNG, 5.0, 0.0, 0.0, 1_005_000L, 0, false
         );
         assertFalse(backwards.accepted);
-        assertEquals("interval_throttled", backwards.rejectReason);
+        assertEquals("out_of_order", backwards.rejectReason);
+    }
+
+    @Test
+    public void rejectsCoarseFirstPointStaleFixAndPreSessionFix() {
+        PositionFilter.Params p = PositionFilter.Params.defaults();
+        PositionFilter.Evaluation coarseFirst = PositionFilter.evaluate(
+                p, false, 0, 0, 0, 0,
+                BASE_LAT, BASE_LNG, 100.0, 0.0, 0.0, 1_000_000L, 0, false
+        );
+        assertFalse(coarseFirst.accepted);
+        assertEquals("low_accuracy", coarseFirst.rejectReason);
+
+        PositionFilter.Evaluation staleFix = PositionFilter.evaluate(
+                p, false, 0, 0, 0, 0,
+                BASE_LAT, BASE_LNG, 5.0, 0.0, 0.0, 1_000_000L, 0, false,
+                25_000L, 990_000L
+        );
+        assertFalse(staleFix.accepted);
+        assertEquals("stale_fix", staleFix.rejectReason);
+
+        PositionFilter.Evaluation preSession = PositionFilter.evaluate(
+                p, false, 0, 0, 0, 0,
+                BASE_LAT, BASE_LNG, 5.0, 0.0, 0.0, 990_000L, 0, false,
+                1_000L, 1_000_000L
+        );
+        assertFalse(preSession.accepted);
+        assertEquals("pre_session_fix", preSession.rejectReason);
+    }
+
+    @Test
+    public void rejectsSpeedMismatchRatioSpikeAndStaticDriftWithoutDeadlockingSlowWalk() {
+        PositionFilter.Params p = PositionFilter.Params.defaults();
+        // Millennium Road-like spike: ~161m in 7.9s (~20.4 m/s implied vs 0 m/s chip).
+        PositionFilter.Evaluation mismatch = PositionFilter.evaluate(
+                p, true, BASE_LAT, BASE_LNG, 0, 1_000_000L,
+                BASE_LAT + 0.00145, BASE_LNG, 20.0, 0.0, 0.0, 1_007_900L, 0, false
+        );
+        assertFalse(mismatch.accepted);
+        assertEquals("speed_mismatch", mismatch.rejectReason);
+
+        // Shamil rn36-like spike: ~177m in 5s (~35.4 m/s implied vs 5.5 m/s chip).
+        PositionFilter.Evaluation ratioSpike = PositionFilter.evaluate(
+                p, true, BASE_LAT, BASE_LNG, 0, 1_000_000L,
+                BASE_LAT + 0.00160, BASE_LNG, 6.4, 5.5, 0.0, 1_005_000L, 0, false
+        );
+        assertFalse(ratioSpike.accepted);
+        assertEquals("speed_ratio_spike", ratioSpike.rejectReason);
+
+        // Fast network drift (~44m in 7s = 6.3 m/s, chip 0, acc 15m) -> rejected.
+        PositionFilter.Evaluation drift = PositionFilter.evaluate(
+                p, true, BASE_LAT, BASE_LNG, 0, 1_000_000L,
+                BASE_LAT + 0.00040, BASE_LNG, 15.0, 0.0, 0.0, 1_007_000L, 0, false
+        );
+        assertFalse(drift.accepted);
+        assertEquals("static_drift", drift.rejectReason);
+
+        // Slow real walking with missing Doppler speed (~44m in 30s = 1.48 m/s) -> allowed.
+        PositionFilter.Evaluation slowWalk = PositionFilter.evaluate(
+                p, true, BASE_LAT, BASE_LNG, 0, 1_000_000L,
+                BASE_LAT + 0.00040, BASE_LNG, 15.0, 0.0, 0.0, 1_030_000L, 0, false
+        );
+        assertTrue(slowWalk.accepted);
+    }
+
+    @Test
+    public void spikeGuardDropsBoomerangAndConfirmsRealMovement() {
+        PositionFilter.Params p = PositionFilter.Params.defaults();
+        PositionFilter.SpikeGuard guard = new PositionFilter.SpikeGuard();
+
+        // Real jump ~120m away with low chip speed -> held for confirmation.
+        PositionFilter.FixSample spikeB = new PositionFilter.FixSample(
+                BASE_LAT + 0.00108, BASE_LNG, 8.6, 0.0, 0.96, 0.0, 1_012_000L, false, "fused"
+        );
+        PositionFilter.SpikeDecision hold = guard.process(p, true, BASE_LAT, BASE_LNG, 1_000_000L, spikeB);
+        assertTrue(hold.holdCurrent);
+        assertTrue(guard.hasPending());
+
+        // Next fix snaps back near A -> drops spike B!
+        PositionFilter.FixSample backNearA = new PositionFilter.FixSample(
+                BASE_LAT + 0.00005, BASE_LNG, 5.0, 0.0, 0.5, 0.0, 1_017_000L, false, "fused"
+        );
+        PositionFilter.SpikeDecision boomerang = guard.process(p, true, BASE_LAT, BASE_LNG, 1_000_000L, backNearA);
+        assertFalse(boomerang.holdCurrent);
+        assertTrue(boomerang.droppedPending);
+        assertEquals(backNearA, boomerang.emitFirst);
+        assertFalse(guard.hasPending());
+
+        // Genuine tunnel exit: P is far from A, next fix C stays near P -> emit BOTH!
+        PositionFilter.SpikeDecision hold2 = guard.process(p, true, BASE_LAT, BASE_LNG, 1_000_000L, spikeB);
+        assertTrue(hold2.holdCurrent);
+        PositionFilter.FixSample confirmC = new PositionFilter.FixSample(
+                BASE_LAT + 0.00112, BASE_LNG, 5.0, 0.0, 2.0, 0.0, 1_018_000L, false, "fused"
+        );
+        PositionFilter.SpikeDecision confirmed = guard.process(p, true, BASE_LAT, BASE_LNG, 1_000_000L, confirmC);
+        assertFalse(confirmed.holdCurrent);
+        assertFalse(confirmed.droppedPending);
+        assertEquals(spikeB, confirmed.emitFirst);
+        assertEquals(confirmC, confirmed.emitSecond);
+    }
+
+    @Test
+    public void clampTimestampFixesFutureAndAncientClockSkew() {
+        long now = 1_700_000_000_000L;
+        assertEquals(now, PositionFilter.clampTimestampMs(now + 20_000L, now));
+        assertEquals(now, PositionFilter.clampTimestampMs(now - 20 * 60_000L, now));
+        assertEquals(now - 5_000L, PositionFilter.clampTimestampMs(now - 5_000L, now));
     }
 }

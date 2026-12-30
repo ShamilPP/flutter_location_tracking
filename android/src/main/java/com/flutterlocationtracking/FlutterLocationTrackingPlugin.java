@@ -101,8 +101,11 @@ public final class FlutterLocationTrackingPlugin
         switch (call.method) {
             case "start": {
                 Map<String, Object> args = (Map<String, Object>) call.arguments;
+                long nowMs = System.currentTimeMillis();
                 TrackingConfig.saveRawMap(appContext, args);
-                TrackingConfig.setLastPointAtMs(appContext, System.currentTimeMillis());
+                TrackingConfig.setStationary(appContext, false);
+                TrackingConfig.setSessionStartedAtMs(appContext, nowMs);
+                TrackingConfig.setLastPointAtMs(appContext, nowMs);
                 TrackingConfig config = TrackingConfig.load(appContext);
                 if (config != null) {
                     TrackingWatchdog.ensureChannels(appContext, config);

@@ -1,22 +1,27 @@
 import Foundation
 
-/// Pure Swift GPS filtering, adaptive speed-based elasticity, and backoff math.
+/// Pure Swift GPS filtering, fix-age/clock guards, speed-consistency checks,
+/// 1-fix boomerang spike confirmation, adaptive elasticity, and backoff math.
 enum PositionFilter {
   private static let earthRadiusM = 6_371_000.0
+  static let defaultMaxFixAgeS = 15
+  static let zeroDeltaMaxJumpM = 30.0
+  static let maxPreSessionSkewMs: Int64 = 2_000
 
   struct Params {
     var movingIntervalS: Int = 10
     var movingDistanceM: Double = 15.0
     var angleChangeDeg: Double = 25.0
     var stationaryIntervalS: Int = 60
-    var normalMaxAccuracyM: Double = 45.0
-    var fallbackMaxAccuracyM: Double = 100.0
-    var extendedFallbackMaxAccuracyM: Double = 150.0
-    var maxSpeedMps: Double = 50.0
+    var normalMaxAccuracyM: Double = 35.0
+    var fallbackMaxAccuracyM: Double = 55.0
+    var extendedFallbackMaxAccuracyM: Double = 75.0
+    var maxSpeedMps: Double = 36.0
     var minMoveSpeedMps: Double = 0.8
     var minMoveDistanceM: Double = 5.0
     var elasticityMultiplier: Double = 1.0
     var disableElasticity: Bool = false
+    var maxFixAgeS: Int = defaultMaxFixAgeS
 
     static func fromDictionary(_ dict: [String: Any]?) -> Params {
       var p = Params()
@@ -33,8 +38,93 @@ enum PositionFilter {
       if let v = d["minMoveDistanceM"] as? NSNumber { p.minMoveDistanceM = max(0, v.doubleValue) }
       if let v = d["elasticityMultiplier"] as? NSNumber { p.elasticityMultiplier = min(max(v.doubleValue, 0.5), 10.0) }
       if let v = d["disableElasticity"] as? Bool { p.disableElasticity = v }
+      if let v = d["maxFixAgeS"] as? NSNumber { p.maxFixAgeS = max(3, v.intValue) }
       return p
     }
+  }
+
+  struct FixSample {
+    let latitude: Double
+    let longitude: Double
+    let accuracy: Double
+    let altitude: Double
+    let speed: Double
+    let heading: Double
+    let timestampMs: Int64
+    let isMock: Bool
+    let provider: String
+  }
+
+  struct SpikeDecision {
+    let emitFirst: FixSample?
+    let emitSecond: FixSample?
+    let holdCurrent: Bool
+    let droppedPending: Bool
+  }
+
+  final class SpikeGuard {
+    private var pending: FixSample?
+
+    func reset() {
+      pending = nil
+    }
+
+    func process(
+      params: Params,
+      hasAnchor: Bool,
+      anchorLat: Double,
+      anchorLng: Double,
+      anchorTsMs: Int64,
+      candidate: FixSample
+    ) -> SpikeDecision {
+      guard hasAnchor else {
+        pending = nil
+        return SpikeDecision(emitFirst: candidate, emitSecond: nil, holdCurrent: false, droppedPending: false)
+      }
+
+      guard let p = pending else {
+        if PositionFilter.isSuspiciousJump(prevLat: anchorLat, prevLng: anchorLng, prevTsMs: anchorTsMs, candidate: candidate) {
+          pending = candidate
+          return SpikeDecision(emitFirst: nil, emitSecond: nil, holdCurrent: true, droppedPending: false)
+        }
+        return SpikeDecision(emitFirst: candidate, emitSecond: nil, holdCurrent: false, droppedPending: false)
+      }
+
+      let distAP = PositionFilter.distanceMeters(anchorLat, anchorLng, p.latitude, p.longitude)
+      let distAB = PositionFilter.distanceMeters(anchorLat, anchorLng, candidate.latitude, candidate.longitude)
+      let distPB = PositionFilter.distanceMeters(p.latitude, p.longitude, candidate.latitude, candidate.longitude)
+      let dtPB = max(0.0, Double(candidate.timestampMs - p.timestampMs) / 1000.0)
+      let speedPB = dtPB > 0 ? (distPB / dtPB) : (distPB > zeroDeltaMaxJumpM ? .infinity : 0.0)
+
+      let returnThreshold = max(35.0, distAP * 0.45)
+      if distAB <= returnThreshold {
+        pending = nil
+        return SpikeDecision(emitFirst: candidate, emitSecond: nil, holdCurrent: false, droppedPending: true)
+      }
+
+      let realisticPB = speedPB <= params.maxSpeedMps
+      let consistentWithP = distPB <= max(60.0, distAP * 0.9) || distAB >= distAP * 0.7
+      if realisticPB && consistentWithP && !PositionFilter.isSuspiciousJump(prevLat: p.latitude, prevLng: p.longitude, prevTsMs: p.timestampMs, candidate: candidate) {
+        pending = nil
+        return SpikeDecision(emitFirst: p, emitSecond: candidate, holdCurrent: false, droppedPending: false)
+      }
+
+      pending = candidate
+      return SpikeDecision(emitFirst: nil, emitSecond: nil, holdCurrent: true, droppedPending: true)
+    }
+  }
+
+  static func isSuspiciousJump(prevLat: Double, prevLng: Double, prevTsMs: Int64, candidate: FixSample) -> Bool {
+    let dist = distanceMeters(prevLat, prevLng, candidate.latitude, candidate.longitude)
+    if dist < 40.0 { return false }
+    let dtS = max(0.0, Double(candidate.timestampMs - prevTsMs) / 1000.0)
+    if dtS <= 0.0 { return true }
+    let impliedSpeed = dist / dtS
+    let chipSpeed = candidate.speed.isFinite && candidate.speed >= 0 ? candidate.speed : 0.0
+    if impliedSpeed > max(chipSpeed * 2.5, 10.0) { return true }
+    if dist >= 75.0 && chipSpeed < 1.0 { return true }
+    if candidate.accuracy > 25.0 && dist >= 55.0 { return true }
+    return false
   }
 
   struct Evaluation {
@@ -60,6 +150,13 @@ enum PositionFilter {
     guard h1.isFinite && h2.isFinite else { return 0.0 }
     let diff = abs(h1 - h2).truncatingRemainder(dividingBy: 360.0)
     return diff > 180.0 ? 360.0 - diff : diff
+  }
+
+  static func clampTimestampMs(rawTimeMs: Int64, nowWallMs: Int64) -> Int64 {
+    if rawTimeMs <= 0 { return nowWallMs }
+    if rawTimeMs < nowWallMs - (10 * 60 * 1000) { return nowWallMs }
+    if rawTimeMs > nowWallMs + 5_000 { return nowWallMs }
+    return rawTimeMs
   }
 
   static func computeEffectiveDistanceM(_ params: Params, speedMps: Double) -> Double {
@@ -93,7 +190,9 @@ enum PositionFilter {
     heading: Double,
     timestampMs: Int64,
     staleSeconds: Int,
-    currentlyStationary: Bool
+    currentlyStationary: Bool,
+    fixAgeMs: Int64 = -1,
+    sessionStartMs: Int64 = 0
   ) -> Evaluation {
     guard latitude.isFinite && longitude.isFinite && latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180 else {
       return Evaluation(accepted: false, rejectReason: "invalid_coords", distanceFromPrevM: 0, speedMps: 0, headingDeg: 0, isMoving: false, deltaSeconds: 0)
@@ -101,11 +200,21 @@ enum PositionFilter {
     guard accuracy.isFinite && accuracy >= 0 else {
       return Evaluation(accepted: false, rejectReason: "invalid_accuracy", distanceFromPrevM: 0, speedMps: 0, headingDeg: 0, isMoving: false, deltaSeconds: 0)
     }
+    if fixAgeMs >= 0 && fixAgeMs > Int64(params.maxFixAgeS * 1000) {
+      return Evaluation(accepted: false, rejectReason: "stale_fix", distanceFromPrevM: 0, speedMps: 0, headingDeg: 0, isMoving: false, deltaSeconds: 0)
+    }
+    if sessionStartMs > 0 && timestampMs < sessionStartMs - maxPreSessionSkewMs {
+      return Evaluation(accepted: false, rejectReason: "pre_session_fix", distanceFromPrevM: 0, speedMps: 0, headingDeg: 0, isMoving: false, deltaSeconds: 0)
+    }
 
     let safeSpeed = speed.isFinite && speed >= 0 ? speed : 0.0
     let safeHeading = heading.isFinite && heading >= 0 ? heading : 0.0
 
     if !hasLastPoint {
+      let firstMaxAcc = staleSeconds >= 30 ? params.fallbackMaxAccuracyM : params.normalMaxAccuracyM
+      if accuracy > firstMaxAcc {
+        return Evaluation(accepted: false, rejectReason: "low_accuracy", distanceFromPrevM: 0, speedMps: 0, headingDeg: 0, isMoving: false, deltaSeconds: 0)
+      }
       return Evaluation(
         accepted: true,
         rejectReason: nil,
@@ -124,17 +233,36 @@ enum PositionFilter {
       return Evaluation(accepted: false, rejectReason: "low_accuracy", distanceFromPrevM: 0, speedMps: 0, headingDeg: 0, isMoving: false, deltaSeconds: 0)
     }
 
-    let deltaS = min(3600, max(0, Int((timestampMs - lastTimestampMs) / 1000)))
-    let rawDist = distanceMeters(lastLat, lastLng, latitude, longitude)
-    if deltaS > 0 && (rawDist / Double(deltaS)) > params.maxSpeedMps {
-      return Evaluation(accepted: false, rejectReason: "teleport_spike", distanceFromPrevM: 0, speedMps: 0, headingDeg: 0, isMoving: false, deltaSeconds: 0)
+    if timestampMs < lastTimestampMs {
+      return Evaluation(accepted: false, rejectReason: "out_of_order", distanceFromPrevM: 0, speedMps: 0, headingDeg: 0, isMoving: false, deltaSeconds: 0)
     }
-    if deltaS == 0 && rawDist > 200.0 {
+
+    let rawDeltaMs = timestampMs - lastTimestampMs
+    let exactDeltaS = Double(rawDeltaMs) / 1000.0
+    let deltaS = min(3600, Int(rawDeltaMs / 1000))
+    let rawDist = distanceMeters(lastLat, lastLng, latitude, longitude)
+
+    if exactDeltaS < 1.0 && rawDist > zeroDeltaMaxJumpM {
       return Evaluation(accepted: false, rejectReason: "zero_delta_jump", distanceFromPrevM: 0, speedMps: 0, headingDeg: 0, isMoving: false, deltaSeconds: 0)
     }
 
+    let impliedSpeed = exactDeltaS >= 1.0 ? (rawDist / exactDeltaS) : 0.0
+    if exactDeltaS >= 1.0 && impliedSpeed > params.maxSpeedMps {
+      return Evaluation(accepted: false, rejectReason: "teleport_spike", distanceFromPrevM: 0, speedMps: 0, headingDeg: 0, isMoving: false, deltaSeconds: 0)
+    }
+    if exactDeltaS >= 1.0 && impliedSpeed > 12.0 && safeSpeed < 2.0 {
+      return Evaluation(accepted: false, rejectReason: "speed_mismatch", distanceFromPrevM: 0, speedMps: 0, headingDeg: 0, isMoving: false, deltaSeconds: 0)
+    }
+    if exactDeltaS >= 1.0 && exactDeltaS <= 30.0 && rawDist >= 60.0 && impliedSpeed > max(safeSpeed * 3.5, 12.0) {
+      return Evaluation(accepted: false, rejectReason: "speed_ratio_spike", distanceFromPrevM: 0, speedMps: 0, headingDeg: 0, isMoving: false, deltaSeconds: 0)
+    }
+    if rawDist > 35.0 && safeSpeed < 0.2 && accuracy > 12.0 && (exactDeltaS < 1.0 || impliedSpeed > 3.0) {
+      return Evaluation(accepted: false, rejectReason: "static_drift", distanceFromPrevM: 0, speedMps: 0, headingDeg: 0, isMoving: false, deltaSeconds: 0)
+    }
+
     let angleDelta = angleDeltaDegrees(lastHeading, safeHeading)
-    let isMoving = rawDist >= params.minMoveDistanceM || safeSpeed >= params.minMoveSpeedMps
+    let noiseFloorM = max(params.minMoveDistanceM, min(accuracy * 0.75, 20.0))
+    let isMoving = rawDist >= noiseFloorM || safeSpeed >= params.minMoveSpeedMps
     let effectiveDist = computeEffectiveDistanceM(params, speedMps: safeSpeed)
 
     if currentlyStationary && !isMoving {
