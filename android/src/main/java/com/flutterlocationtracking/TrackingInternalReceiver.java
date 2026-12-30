@@ -155,7 +155,12 @@ public final class TrackingInternalReceiver extends BroadcastReceiver {
         }
 
         long lastPointMs = TrackingConfig.getLastPointAtMs(context);
-        if (lastPointMs > 0 && !powerSaveOn && unrestricted) {
+        // Skip stale-GPS alerts while intentionally sleeping in STATIONARY mode
+        // so indoor office/visit stays never trigger false alarms.
+        if (lastPointMs > 0
+                && !powerSaveOn
+                && unrestricted
+                && !(TrackingConfig.isStationary(context) && config.stationaryGpsSleep)) {
             long staleMs = System.currentTimeMillis() - lastPointMs;
             if (staleMs >= config.staleAlertThresholdS * 1000L) {
                 long mins = staleMs / 60_000L;

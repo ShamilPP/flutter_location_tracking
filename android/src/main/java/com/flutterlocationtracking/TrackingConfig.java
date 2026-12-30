@@ -133,22 +133,22 @@ public final class TrackingConfig {
         JSONObject filter = json.optJSONObject("filter");
         if (filter == null) filter = new JSONObject();
         PositionFilter.Params filterParams = new PositionFilter.Params(
-                filter.optInt("movingIntervalS", 10),
-                filter.optDouble("movingDistanceM", 15.0),
-                filter.optDouble("angleChangeDeg", 25.0),
-                filter.optInt("stationaryIntervalS", 60),
+                filter.optInt("movingIntervalS", 20),
+                filter.optDouble("movingDistanceM", 35.0),
+                filter.optDouble("angleChangeDeg", 30.0),
+                filter.optInt("stationaryIntervalS", 180),
                 filter.optDouble("normalMaxAccuracyM", 35.0),
                 filter.optDouble("fallbackMaxAccuracyM", 55.0),
                 filter.optDouble("extendedFallbackMaxAccuracyM", 75.0),
                 filter.optDouble("maxSpeedMps", 36.0),
-                filter.optDouble("minMoveSpeedMps", 0.8),
-                filter.optDouble("minMoveDistanceM", 5.0),
+                filter.optDouble("minMoveSpeedMps", 1.0),
+                filter.optDouble("minMoveDistanceM", 12.0),
                 filter.optDouble("elasticityMultiplier", 1.0),
                 filter.optBoolean("disableElasticity", false),
                 filter.optInt("maxFixAgeS", PositionFilter.DEFAULT_MAX_FIX_AGE_S)
         );
-        double stationaryRadiusM = filter.optDouble("stationaryRadiusM", 35.0);
-        long stopTimeoutMs = filter.optLong("stopTimeoutS", 120L) * 1000L;
+        double stationaryRadiusM = filter.optDouble("stationaryRadiusM", 45.0);
+        long stopTimeoutMs = filter.optLong("stopTimeoutS", 180L) * 1000L;
 
         JSONObject sync = json.optJSONObject("sync");
         if (sync == null) sync = new JSONObject();
@@ -173,9 +173,9 @@ public final class TrackingConfig {
                 syncUrl,
                 payloadMode,
                 headers,
-                sync.optInt("intervalS", 30),
-                sync.optInt("batchSize", 100),
-                sync.optInt("autoSyncThreshold", 5),
+                sync.optInt("intervalS", 60),
+                sync.optInt("batchSize", 150),
+                sync.optInt("autoSyncThreshold", 15),
                 sync.optInt("initialBackoffS", 10),
                 sync.optInt("maxBackoffS", 300),
                 arrayFieldMap,
@@ -188,10 +188,10 @@ public final class TrackingConfig {
                 notif.optString("text", "Recording location in background"),
                 notif.optString("alertChannelId", "flt_alert_channel"),
                 notif.optString("alertChannelName", "Tracking Alerts"),
-                json.optInt("watchdogIntervalS", 60),
-                json.optInt("heartbeatIntervalS", 60),
-                json.optInt("staleAlertThresholdS", 90),
-                json.optInt("providerFallbackS", 45),
+                json.optInt("watchdogIntervalS", 120),
+                json.optInt("heartbeatIntervalS", 120),
+                json.optInt("staleAlertThresholdS", 300),
+                json.optInt("providerFallbackS", 60),
                 json.optInt("maxQueueSize", 50000),
                 json.optBoolean("wakeLockEnabled", true),
                 json.optBoolean("hardwareMotionEnabled", true),

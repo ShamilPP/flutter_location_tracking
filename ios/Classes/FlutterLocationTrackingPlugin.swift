@@ -21,7 +21,7 @@ public class FlutterLocationTrackingPlugin: NSObject, FlutterPlugin, FlutterStre
 
   private var configDict: [String: Any] = [:]
   private var filterParams = PositionFilter.Params()
-  private var motionMachine = MotionStateMachine(stationaryRadiusM: 35, stopTimeoutMs: 120_000, minMoveSpeedMps: 0.8)
+  private var motionMachine = MotionStateMachine(stationaryRadiusM: 45, stopTimeoutMs: 180_000, minMoveSpeedMps: 1.0)
   private let spikeGuard = PositionFilter.SpikeGuard()
   private var sessionStartedAtMs: Int64 = 0
   private var lastAcceptedAtMs: Int64 = 0
@@ -85,8 +85,8 @@ public class FlutterLocationTrackingPlugin: NSObject, FlutterPlugin, FlutterStre
     configDict = dict
     let f = dict["filter"] as? [String: Any]
     filterParams = PositionFilter.Params.fromDictionary(f)
-    let radius = (f?["stationaryRadiusM"] as? NSNumber)?.doubleValue ?? 35.0
-    let timeoutS = (f?["stopTimeoutS"] as? NSNumber)?.int64Value ?? 120
+    let radius = (f?["stationaryRadiusM"] as? NSNumber)?.doubleValue ?? 45.0
+    let timeoutS = (f?["stopTimeoutS"] as? NSNumber)?.int64Value ?? 180
     motionMachine = MotionStateMachine(
       stationaryRadiusM: radius,
       stopTimeoutMs: timeoutS * 1000,
@@ -361,8 +361,8 @@ public class FlutterLocationTrackingPlugin: NSObject, FlutterPlugin, FlutterStre
     payload["type"] = "location"
     emit(payload)
 
-    let threshold = (syncConfig["autoSyncThreshold"] as? NSNumber)?.intValue ?? 5
-    let intervalS = (syncConfig["intervalS"] as? NSNumber)?.int64Value ?? 30
+    let threshold = (syncConfig["autoSyncThreshold"] as? NSNumber)?.intValue ?? 15
+    let intervalS = (syncConfig["intervalS"] as? NSNumber)?.int64Value ?? 60
     let thresholdMet = threshold > 0 && db.countUnsynced() >= threshold
     if thresholdMet || (nowMs - lastSyncMs) >= intervalS * 1000 {
       lastSyncMs = nowMs
@@ -389,7 +389,7 @@ public class FlutterLocationTrackingPlugin: NSObject, FlutterPlugin, FlutterStre
       var allOk = true
 
       let mode = (self.syncConfig["payloadMode"] as? String) ?? "envelope"
-      let batchSize = min(max((self.syncConfig["batchSize"] as? NSNumber)?.intValue ?? 100, 1), 500)
+      let batchSize = min(max((self.syncConfig["batchSize"] as? NSNumber)?.intValue ?? 150, 1), 500)
       let headers = (self.syncConfig["headers"] as? [String: String]) ?? [:]
       let fieldMap = (self.syncConfig["arrayFieldMap"] as? [String: String]) ?? [:]
 
@@ -474,7 +474,7 @@ public class FlutterLocationTrackingPlugin: NSObject, FlutterPlugin, FlutterStre
         }
         group.wait()
       }
-      let intervalS = (self.syncConfig["intervalS"] as? NSNumber)?.int64Value ?? 30
+      let intervalS = (self.syncConfig["intervalS"] as? NSNumber)?.int64Value ?? 60
       if allOk {
         self.syncFailures = 0
         self.nextSyncAllowedMs = Int64(Date().timeIntervalSince1970 * 1000) + intervalS * 1000

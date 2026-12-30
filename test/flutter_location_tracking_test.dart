@@ -147,4 +147,30 @@ void main() {
       'Android Device',
     );
   });
+
+  test('FilterConfig presets and copyWith helpers override cleanly', () {
+    const shift = FilterConfig.fieldShift();
+    expect(shift.movingIntervalS, 20);
+    expect(shift.movingDistanceM, 35.0);
+    expect(shift.stationaryIntervalS, 180);
+
+    const saver = FilterConfig.batterySaver();
+    expect(saver.movingIntervalS, 60);
+    expect(saver.movingDistanceM, 75.0);
+    expect(saver.elasticityMultiplier, 1.5);
+
+    final custom = shift.copyWith(movingDistanceM: 50.0, maxFixAgeS: 10);
+    expect(custom.movingDistanceM, 50.0);
+    expect(custom.maxFixAgeS, 10);
+    expect(custom.movingIntervalS, 20);
+
+    final customSync = const SyncConfig().copyWith(intervalS: 90, batchSize: 200);
+    expect(customSync.intervalS, 90);
+    expect(customSync.batchSize, 200);
+
+    final cfg = TrackingConfig(sessionId: 's', deviceId: 'd', filter: shift);
+    final updated = cfg.copyWith(filter: custom, sync: customSync);
+    expect(updated.filter.movingDistanceM, 50.0);
+    expect(updated.sync.intervalS, 90);
+  });
 }

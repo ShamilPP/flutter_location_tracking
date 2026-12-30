@@ -68,22 +68,59 @@ class FilterConfig {
   final int maxFixAgeS;
 
   const FilterConfig({
-    this.movingIntervalS = 10,
-    this.movingDistanceM = 15.0,
-    this.angleChangeDeg = 25.0,
-    this.stationaryIntervalS = 60,
-    this.stationaryRadiusM = 35.0,
-    this.stopTimeoutS = 120,
+    this.movingIntervalS = 20,
+    this.movingDistanceM = 35.0,
+    this.angleChangeDeg = 30.0,
+    this.stationaryIntervalS = 180,
+    this.stationaryRadiusM = 45.0,
+    this.stopTimeoutS = 180,
     this.normalMaxAccuracyM = 35.0,
     this.fallbackMaxAccuracyM = 55.0,
     this.extendedFallbackMaxAccuracyM = 75.0,
     this.maxSpeedMps = 36.0,
-    this.minMoveSpeedMps = 0.8,
-    this.minMoveDistanceM = 5.0,
+    this.minMoveSpeedMps = 1.0,
+    this.minMoveDistanceM = 12.0,
     this.elasticityMultiplier = 1.0,
     this.disableElasticity = false,
     this.maxFixAgeS = 15,
   });
+
+  /// 8–10 hour field employee preset balancing clean routes, stay detection,
+  /// low database usage, and all-day battery life.
+  const FilterConfig.fieldShift()
+      : movingIntervalS = 20,
+        movingDistanceM = 35.0,
+        angleChangeDeg = 30.0,
+        stationaryIntervalS = 180,
+        stationaryRadiusM = 45.0,
+        stopTimeoutS = 180,
+        normalMaxAccuracyM = 35.0,
+        fallbackMaxAccuracyM = 55.0,
+        extendedFallbackMaxAccuracyM = 75.0,
+        maxSpeedMps = 36.0,
+        minMoveSpeedMps = 1.0,
+        minMoveDistanceM = 12.0,
+        elasticityMultiplier = 1.0,
+        disableElasticity = false,
+        maxFixAgeS = 15;
+
+  /// Ultra low-power preset for long patrols or multi-day background shifts.
+  const FilterConfig.batterySaver()
+      : movingIntervalS = 60,
+        movingDistanceM = 75.0,
+        angleChangeDeg = 45.0,
+        stationaryIntervalS = 300,
+        stationaryRadiusM = 60.0,
+        stopTimeoutS = 240,
+        normalMaxAccuracyM = 35.0,
+        fallbackMaxAccuracyM = 55.0,
+        extendedFallbackMaxAccuracyM = 75.0,
+        maxSpeedMps = 36.0,
+        minMoveSpeedMps = 1.2,
+        minMoveDistanceM = 20.0,
+        elasticityMultiplier = 1.5,
+        disableElasticity = false,
+        maxFixAgeS = 15;
 
   /// High-frequency configuration suitable for testing or delivery dispatch.
   const FilterConfig.highFrequency()
@@ -102,6 +139,44 @@ class FilterConfig {
         elasticityMultiplier = 1.0,
         disableElasticity = true,
         maxFixAgeS = 15;
+
+  /// Creates a modified copy while keeping all other fields unchanged.
+  FilterConfig copyWith({
+    int? movingIntervalS,
+    double? movingDistanceM,
+    double? angleChangeDeg,
+    int? stationaryIntervalS,
+    double? stationaryRadiusM,
+    int? stopTimeoutS,
+    double? normalMaxAccuracyM,
+    double? fallbackMaxAccuracyM,
+    double? extendedFallbackMaxAccuracyM,
+    double? maxSpeedMps,
+    double? minMoveSpeedMps,
+    double? minMoveDistanceM,
+    double? elasticityMultiplier,
+    bool? disableElasticity,
+    int? maxFixAgeS,
+  }) {
+    return FilterConfig(
+      movingIntervalS: movingIntervalS ?? this.movingIntervalS,
+      movingDistanceM: movingDistanceM ?? this.movingDistanceM,
+      angleChangeDeg: angleChangeDeg ?? this.angleChangeDeg,
+      stationaryIntervalS: stationaryIntervalS ?? this.stationaryIntervalS,
+      stationaryRadiusM: stationaryRadiusM ?? this.stationaryRadiusM,
+      stopTimeoutS: stopTimeoutS ?? this.stopTimeoutS,
+      normalMaxAccuracyM: normalMaxAccuracyM ?? this.normalMaxAccuracyM,
+      fallbackMaxAccuracyM: fallbackMaxAccuracyM ?? this.fallbackMaxAccuracyM,
+      extendedFallbackMaxAccuracyM:
+          extendedFallbackMaxAccuracyM ?? this.extendedFallbackMaxAccuracyM,
+      maxSpeedMps: maxSpeedMps ?? this.maxSpeedMps,
+      minMoveSpeedMps: minMoveSpeedMps ?? this.minMoveSpeedMps,
+      minMoveDistanceM: minMoveDistanceM ?? this.minMoveDistanceM,
+      elasticityMultiplier: elasticityMultiplier ?? this.elasticityMultiplier,
+      disableElasticity: disableElasticity ?? this.disableElasticity,
+      maxFixAgeS: maxFixAgeS ?? this.maxFixAgeS,
+    );
+  }
 
   Map<String, dynamic> toMap() => {
         'movingIntervalS': movingIntervalS,
@@ -173,9 +248,9 @@ class SyncConfig {
     this.url,
     this.payloadMode = SyncPayloadMode.envelope,
     this.headers = const {},
-    this.intervalS = 30,
-    this.batchSize = 100,
-    this.autoSyncThreshold = 5,
+    this.intervalS = 60,
+    this.batchSize = 150,
+    this.autoSyncThreshold = 15,
     this.initialBackoffS = 10,
     this.maxBackoffS = 300,
     this.arrayFieldMap = const {},
@@ -183,6 +258,37 @@ class SyncConfig {
     this.statusWebhookHeaders = const {},
     this.statusWebhookExtra = const {},
   });
+
+  /// Creates a modified copy while keeping all other fields unchanged.
+  SyncConfig copyWith({
+    String? url,
+    SyncPayloadMode? payloadMode,
+    Map<String, String>? headers,
+    int? intervalS,
+    int? batchSize,
+    int? autoSyncThreshold,
+    int? initialBackoffS,
+    int? maxBackoffS,
+    Map<String, String>? arrayFieldMap,
+    String? statusWebhookUrl,
+    Map<String, String>? statusWebhookHeaders,
+    Map<String, dynamic>? statusWebhookExtra,
+  }) {
+    return SyncConfig(
+      url: url ?? this.url,
+      payloadMode: payloadMode ?? this.payloadMode,
+      headers: headers ?? this.headers,
+      intervalS: intervalS ?? this.intervalS,
+      batchSize: batchSize ?? this.batchSize,
+      autoSyncThreshold: autoSyncThreshold ?? this.autoSyncThreshold,
+      initialBackoffS: initialBackoffS ?? this.initialBackoffS,
+      maxBackoffS: maxBackoffS ?? this.maxBackoffS,
+      arrayFieldMap: arrayFieldMap ?? this.arrayFieldMap,
+      statusWebhookUrl: statusWebhookUrl ?? this.statusWebhookUrl,
+      statusWebhookHeaders: statusWebhookHeaders ?? this.statusWebhookHeaders,
+      statusWebhookExtra: statusWebhookExtra ?? this.statusWebhookExtra,
+    );
+  }
 
   Map<String, dynamic> toMap() => {
         'url': url,
@@ -266,15 +372,49 @@ class TrackingConfig {
     this.filter = const FilterConfig(),
     this.sync = const SyncConfig(),
     this.notification = const NotificationConfig(),
-    this.watchdogIntervalS = 60,
-    this.heartbeatIntervalS = 60,
-    this.staleAlertThresholdS = 90,
-    this.providerFallbackS = 45,
+    this.watchdogIntervalS = 120,
+    this.heartbeatIntervalS = 120,
+    this.staleAlertThresholdS = 300,
+    this.providerFallbackS = 60,
     this.maxQueueSize = 50000,
     this.wakeLockEnabled = true,
     this.hardwareMotionEnabled = true,
     this.stationaryGpsSleep = true,
   });
+
+  /// Creates a modified copy while keeping all other fields unchanged.
+  TrackingConfig copyWith({
+    String? sessionId,
+    String? deviceId,
+    FilterConfig? filter,
+    SyncConfig? sync,
+    NotificationConfig? notification,
+    int? watchdogIntervalS,
+    int? heartbeatIntervalS,
+    int? staleAlertThresholdS,
+    int? providerFallbackS,
+    int? maxQueueSize,
+    bool? wakeLockEnabled,
+    bool? hardwareMotionEnabled,
+    bool? stationaryGpsSleep,
+  }) {
+    return TrackingConfig(
+      sessionId: sessionId ?? this.sessionId,
+      deviceId: deviceId ?? this.deviceId,
+      filter: filter ?? this.filter,
+      sync: sync ?? this.sync,
+      notification: notification ?? this.notification,
+      watchdogIntervalS: watchdogIntervalS ?? this.watchdogIntervalS,
+      heartbeatIntervalS: heartbeatIntervalS ?? this.heartbeatIntervalS,
+      staleAlertThresholdS: staleAlertThresholdS ?? this.staleAlertThresholdS,
+      providerFallbackS: providerFallbackS ?? this.providerFallbackS,
+      maxQueueSize: maxQueueSize ?? this.maxQueueSize,
+      wakeLockEnabled: wakeLockEnabled ?? this.wakeLockEnabled,
+      hardwareMotionEnabled:
+          hardwareMotionEnabled ?? this.hardwareMotionEnabled,
+      stationaryGpsSleep: stationaryGpsSleep ?? this.stationaryGpsSleep,
+    );
+  }
 
   Map<String, dynamic> toMap() => {
         'sessionId': sessionId,

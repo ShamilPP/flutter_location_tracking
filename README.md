@@ -18,7 +18,7 @@ A **100% open-source, native-first** background location tracking plugin for Flu
 | OS stationary `EXIT` geofence wake | ✅ `GeofencingClient` | ✅ `CLCircularRegion` |
 | Optional `ActivityRecognitionClient` Transition API | ✅ | — |
 | Speed-based `elasticityMultiplier` + heading `angleChangeDeg` trigger | ✅ | ✅ |
-| Adaptive accuracy gate + teleport/zero-delta spike guards + clock-skew clamp | ✅ | ✅ |
+| Adaptive accuracy gate + `SpikeGuard` boomerang buffer + fix-age & clock-skew checks | ✅ | ✅ |
 | Mock-GPS flagging (`isMock`) | ✅ | — |
 | Thread-safe **SQLite WAL** offline queue + deduplication + queue cap | ✅ | ✅ built-in `SQLite3` |
 | Batch HTTP sync (`envelope` & `array` modes + `arrayFieldMap` + `statusWebhookUrl`) | ✅ | ✅ |
@@ -96,34 +96,50 @@ final accepted = await showLocationDisclosureDialog(
 );
 if (!accepted) return;
 
-// 2. Start native background tracking
+// 2. Start native background tracking (pick a preset and customize with copyWith)
 await FlutterLocationTracking.start(
   TrackingConfig(
     sessionId: 'session-uuid',
     deviceId: 'device-uuid',
-    filter: const FilterConfig(
-      movingIntervalS: 10,
-      movingDistanceM: 15,
-      angleChangeDeg: 25,
-      stationaryIntervalS: 60,
-      stationaryRadiusM: 35,
-      stopTimeoutS: 120,
-      elasticityMultiplier: 1.0,
+    filter: const FilterConfig.fieldShift().copyWith(
+      movingDistanceM: 35,
+      movingIntervalS: 20,
     ),
     sync: const SyncConfig(
       url: 'https://your-api.example.com/tracking/sync',
       payloadMode: SyncPayloadMode.envelope,
       headers: {'Authorization': 'Bearer <token>'},
-      intervalS: 30,
-      batchSize: 100,
-      autoSyncThreshold: 5,
+      intervalS: 60,
+      batchSize: 150,
+      autoSyncThreshold: 15,
     ),
-    heartbeatIntervalS: 60,
-    watchdogIntervalS: 60,
-    staleAlertThresholdS: 180,
+    heartbeatIntervalS: 120,
+    watchdogIntervalS: 120,
+    staleAlertThresholdS: 300,
     hardwareMotionEnabled: true,
     stationaryGpsSleep: true,
   ),
+);
+```
+
+### Filter Presets (No Plugin Changes Needed)
+
+Host apps can tune every sampling, accuracy, and sync setting directly via `FilterConfig`, `SyncConfig`, `TrackingConfig`, and `.copyWith(...)`:
+
+| Preset | Moving (`time / dist / angle`) | Stationary (`interval / radius / stop`) | Best For |
+| --- | --- | --- | --- |
+| `FilterConfig.highFrequency()` | `5s / 4m / 15°` | `10s / 30m / 90s` | Delivery dispatch, testing |
+| `FilterConfig.fieldShift()` *(default)* | `20s / 35m / 30°` | `180s / 45m / 180s` | 8–10h field employee shifts |
+| `FilterConfig.batterySaver()` | `60s / 75m / 45°` | `300s / 60m / 240s` | Long patrols, ultra low-power |
+
+All presets enforce strict spike safety (`35m / 55m / 75m` accuracy caps, `36 m/s` max speed, `15s` max fix age, and the 1-fix `SpikeGuard` boomerang confirmation buffer).
+
+```dart
+// Customize any single knob cleanly
+final custom = const FilterConfig.fieldShift().copyWith(
+  movingDistanceM: 50,
+  normalMaxAccuracyM: 30,
+  maxFixAgeS: 10,
 );
 ```
 

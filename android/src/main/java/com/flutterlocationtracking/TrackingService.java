@@ -414,8 +414,11 @@ public final class TrackingService extends Service {
                 int priority = lowPowerStationary
                         ? Priority.PRIORITY_BALANCED_POWER_ACCURACY
                         : Priority.PRIORITY_HIGH_ACCURACY;
+                long minUpdateMs = lowPowerStationary
+                        ? intervalMs
+                        : Math.max(5_000L, Math.min(10_000L, intervalMs / 2L));
                 LocationRequest req = new LocationRequest.Builder(priority, intervalMs)
-                        .setMinUpdateIntervalMillis(lowPowerStationary ? intervalMs : Math.min(5_000L, intervalMs))
+                        .setMinUpdateIntervalMillis(minUpdateMs)
                         .setMinUpdateDistanceMeters(0f)
                         .setMaxUpdateAgeMillis(lowPowerStationary ? 30_000L : 10_000L)
                         .build();

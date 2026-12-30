@@ -101,9 +101,9 @@ public final class PositionFilter {
 
         public static Params defaults() {
             return new Params(
-                    10, 15.0, 25.0, 60,
+                    20, 35.0, 30.0, 180,
                     35.0, 55.0, 75.0,
-                    36.0, 0.8, 5.0,
+                    36.0, 1.0, 12.0,
                     1.0, false, DEFAULT_MAX_FIX_AGE_S
             );
         }

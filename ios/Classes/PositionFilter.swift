@@ -9,16 +9,16 @@ enum PositionFilter {
   static let maxPreSessionSkewMs: Int64 = 2_000
 
   struct Params {
-    var movingIntervalS: Int = 10
-    var movingDistanceM: Double = 15.0
-    var angleChangeDeg: Double = 25.0
-    var stationaryIntervalS: Int = 60
+    var movingIntervalS: Int = 20
+    var movingDistanceM: Double = 35.0
+    var angleChangeDeg: Double = 30.0
+    var stationaryIntervalS: Int = 180
     var normalMaxAccuracyM: Double = 35.0
     var fallbackMaxAccuracyM: Double = 55.0
     var extendedFallbackMaxAccuracyM: Double = 75.0
     var maxSpeedMps: Double = 36.0
-    var minMoveSpeedMps: Double = 0.8
-    var minMoveDistanceM: Double = 5.0
+    var minMoveSpeedMps: Double = 1.0
+    var minMoveDistanceM: Double = 12.0
     var elasticityMultiplier: Double = 1.0
     var disableElasticity: Bool = false
     var maxFixAgeS: Int = defaultMaxFixAgeS

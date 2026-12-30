@@ -107,7 +107,7 @@ public class PositionFilterTest {
 
         PositionFilter.Evaluation heartbeat = PositionFilter.evaluate(
                 p, true, BASE_LAT, BASE_LNG, 0.0, 1_000_000L,
-                BASE_LAT + 0.00001, BASE_LNG, 5.0, 0.0, 0.0, 1_060_000L, 0, true
+                BASE_LAT + 0.00001, BASE_LNG, 5.0, 0.0, 0.0, 1_180_000L, 0, true
         );
         assertTrue(heartbeat.accepted);
         assertFalse(heartbeat.isMoving);
