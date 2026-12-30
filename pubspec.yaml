@@ -3,7 +3,7 @@ description: >-
   Native-first background location tracking plugin for Flutter with offline
   SQLite WAL queue, motion-aware GPS sleep, geofence & accelerometer wakes,
   batch HTTP sync, watchdog recovery, and OEM battery/power diagnostics.
-version: 0.1.0
+version: 0.1.1
 homepage: https://github.com/ShamilPP/flutter_location_tracking
 repository: https://github.com/ShamilPP/flutter_location_tracking
 issue_tracker: https://github.com/ShamilPP/flutter_location_tracking/issues

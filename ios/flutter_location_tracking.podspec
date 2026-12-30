@@ -1,6 +1,6 @@
 Pod::Spec.new do |s|
   s.name             = 'flutter_location_tracking'
-  s.version          = '0.1.0'
+  s.version          = '0.1.1'
   s.summary          = 'Native-first background location tracking plugin for Flutter with offline SQLite WAL queue.'
   s.description      = <<-DESC
 Native-first background location tracking plugin for Flutter featuring pure

@@ -1,3 +1,7 @@
+## 0.1.1
+
+* Simplified and reorganized `README.md` with clear installation, platform setup, usage examples, and API reference for pub.dev.
+
 ## 0.1.0
 
 * **Initial release of `flutter_location_tracking` (Apache 2.0).**

@@ -1,38 +1,27 @@
 # flutter_location_tracking
 
+[![pub package](https://img.shields.io/pub/v/flutter_location_tracking.svg)](https://pub.dev/packages/flutter_location_tracking)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-A **100% open-source, native-first** background location tracking plugin for Flutter. Collection, motion detection, filtering, offline SQLite WAL queuing, watchdog recovery, and batch HTTP sync all run inside **pure native Android (Java 17) and iOS (Swift)** — with **zero idle Flutter/Dart isolate sitting in background RAM**.
+A native-first background location tracking plugin for Flutter with offline SQLite storage, motion-aware battery saving, GPS spike filtering, and automatic batch HTTP sync.
 
----
+Collection, filtering, queuing, and syncing run directly inside native Android (Java) and iOS (Swift) code — no idle Dart isolate stays running in the background.
 
 ## Features
 
-| Capability | Android | iOS |
-| --- | :---: | :---: |
-| Pure native background engine (no idle Dart isolate) | ✅ Java 17 | ✅ Swift |
-| Foreground service (`foregroundServiceType="location"`, API 29+) | ✅ `START_STICKY` | ✅ `allowsBackgroundLocationUpdates` |
-| Automatic provider failover (`FusedLocationProviderClient` ↔ `LocationManager`) | ✅ | ✅ CoreLocation + SLC |
-| Stationary GPS sleep + `WakeLock` release while still | ✅ | ✅ `CLCircularRegion` |
-| Hardware accelerometer motion wake (zero extra permissions) | ✅ | — |
-| OS stationary `EXIT` geofence wake | ✅ `GeofencingClient` | ✅ `CLCircularRegion` |
-| Optional `ActivityRecognitionClient` Transition API | ✅ | — |
-| Speed-based `elasticityMultiplier` + heading `angleChangeDeg` trigger | ✅ | ✅ |
-| Adaptive accuracy gate + `SpikeGuard` boomerang buffer + fix-age & clock-skew checks | ✅ | ✅ |
-| Mock-GPS flagging (`isMock`) | ✅ | — |
-| Thread-safe **SQLite WAL** offline queue + deduplication + queue cap | ✅ | ✅ built-in `SQLite3` |
-| Batch HTTP sync (`envelope` & `array` modes + `arrayFieldMap` + `statusWebhookUrl`) | ✅ | ✅ |
-| Reconnect auto-flush (`NetworkCallback`), `autoSyncThreshold`, exponential backoff | ✅ | ✅ |
-| `401` `onAuthExpired` event + hot-swap `updateSyncHeaders()` | ✅ | ✅ |
-| `onTaskRemoved` / `onDestroy` restart alarms + boot/update/GPS/PowerSave receivers | ✅ | — |
-| Direct Boot (`isUserUnlocked`), permission-revocation & ANR-safe background threading | ✅ | — |
-| Security split: exported system receiver vs. non-exported internal receiver | ✅ | — |
-| 1,000-row diagnostic ring buffer (`getLogs()` / `clearLogs()`) | ✅ | ✅ |
-| OEM Smart Control / Autostart / Battery Saver / Exact Alarm helpers | ✅ | Settings link |
-| Google Play prominent disclosure dialog helper | ✅ | ✅ |
-| R8 / ProGuard `consumer-rules.pro` & Apple `PrivacyInfo.xcprivacy` | ✅ | ✅ |
+- **Native background engines** — Android foreground service (`START_STICKY`) and iOS `CLLocationManager` with significant-change updates.
+- **Offline SQLite queue** — WAL-mode local database with deduplication, configurable queue cap, and automatic retry with exponential backoff.
+- **Motion-aware GPS sleep** — Switches to low-power mode while stationary and wakes via accelerometer, geofence exit, and optional activity recognition.
+- **GPS spike filtering** — Adaptive accuracy gates, speed checks, fix-age validation, heading-change sampling, and boomerang-spike filtering.
+- **Flexible batch sync** — Upload JSON envelopes or flat arrays to any REST endpoint, with custom headers, token-refresh callbacks, and reconnect auto-flush.
+- **Provider failover & recovery** — Automatically falls back from Fused Location to Android `LocationManager`, plus watchdog restart checks and diagnostic logs.
+- **Battery & OEM helpers** — Check GPS, power saver, and battery-optimization status, with helpers for Android OEM settings screens and a Play Store disclosure dialog.
 
----
+## Platform Support
+
+| Android | iOS |
+| :---: | :---: |
+| SDK 24+ | iOS 13.0+ |
 
 ## Installation
 
@@ -40,7 +29,7 @@ Add `flutter_location_tracking` to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  flutter_location_tracking: ^0.1.0
+  flutter_location_tracking: ^0.1.1
 ```
 
 Then run:
@@ -49,24 +38,25 @@ Then run:
 flutter pub get
 ```
 
----
-
 ## Platform Setup
 
 ### Android
-The plugin merges the required foreground service, receivers, and standard location/battery permissions automatically.
 
-1. Request permissions in order before calling `start()`:
-   - Turn ON GPS / Location Services
-   - Request foreground **Precise** location (`ACCESS_FINE_LOCATION`)
-   - Request notification permission on Android 13+ (`POST_NOTIFICATIONS`)
-   - Show the **prominent disclosure dialog** (`showLocationDisclosureDialog`) before requesting **`ACCESS_BACKGROUND_LOCATION`** ("Allow all the time")
-   - Check `getHealthStatus()` for `isPowerSaveMode == false` and `isIgnoringBatteryOptimizations == true`
-2. **Optional — Activity Transition API (Android 10+):** If your app wants Play Services `STILL` / `IN_VEHICLE` / `WALKING` transition wakes in addition to the built-in zero-permission accelerometer + geofence wake, declare and grant `android.permission.ACTIVITY_RECOGNITION` in your host app manifest. If omitted, the plugin skips it cleanly.
-3. **OEM Smart Control / Autostart:** Call `getOemSetupGuide(status.manufacturer)` and `openOemAutoStartSettings()` to guide users on OnePlus / Oppo / Realme, Xiaomi / Redmi / POCO, Vivo / iQOO, Samsung, and Huawei / Honor phones.
+The plugin automatically merges the required foreground service, receivers, and standard location/battery permissions.
+
+Before starting tracking, guide users through these steps in order:
+
+1. Ensure Location Services (GPS) are turned on.
+2. Request foreground precise location (`ACCESS_FINE_LOCATION`).
+3. Request notification permission on Android 13+ (`POST_NOTIFICATIONS`).
+4. Show a prominent disclosure dialog (`showLocationDisclosureDialog`) before requesting background location (`ACCESS_BACKGROUND_LOCATION`).
+5. Check `getHealthStatus()` for power-saver and battery-optimization restrictions.
+
+**Optional — Activity Recognition (Android 10+):** Declare and grant `android.permission.ACTIVITY_RECOGNITION` in your app manifest if you want activity transition wakeups in addition to accelerometer and geofence wakeups.
 
 ### iOS
-Add the following keys to your `ios/Runner/Info.plist`:
+
+Add the following keys to `ios/Runner/Info.plist`:
 
 ```xml
 <key>NSLocationWhenInUseUsageDescription</key>
@@ -80,70 +70,38 @@ Add the following keys to your `ios/Runner/Info.plist`:
 </array>
 ```
 
-`PrivacyInfo.xcprivacy` is bundled automatically.
+A privacy manifest (`PrivacyInfo.xcprivacy`) is included automatically.
 
----
+## Usage
 
-## Quick Start
+### Start tracking
 
 ```dart
 import 'package:flutter_location_tracking/flutter_location_tracking.dart';
 
-// 1. Show Google Play prominent disclosure before requesting background location
+// Show a prominent disclosure before requesting background location (Android / Play Store)
 final accepted = await showLocationDisclosureDialog(
   context,
-  appName: 'My Field App',
+  appName: 'My App',
 );
 if (!accepted) return;
 
-// 2. Start native background tracking (pick a preset and customize with copyWith)
 await FlutterLocationTracking.start(
   TrackingConfig(
-    sessionId: 'session-uuid',
-    deviceId: 'device-uuid',
-    filter: const FilterConfig.fieldShift().copyWith(
-      movingDistanceM: 35,
-      movingIntervalS: 20,
-    ),
+    sessionId: 'session-id',
+    deviceId: 'device-id',
+    filter: const FilterConfig.fieldShift(),
     sync: const SyncConfig(
-      url: 'https://your-api.example.com/tracking/sync',
-      payloadMode: SyncPayloadMode.envelope,
+      url: 'https://api.example.com/tracking/sync',
       headers: {'Authorization': 'Bearer <token>'},
       intervalS: 60,
       batchSize: 150,
-      autoSyncThreshold: 15,
     ),
-    heartbeatIntervalS: 120,
-    watchdogIntervalS: 120,
-    staleAlertThresholdS: 300,
-    hardwareMotionEnabled: true,
-    stationaryGpsSleep: true,
   ),
 );
 ```
 
-### Filter Presets (No Plugin Changes Needed)
-
-Host apps can tune every sampling, accuracy, and sync setting directly via `FilterConfig`, `SyncConfig`, `TrackingConfig`, and `.copyWith(...)`:
-
-| Preset | Moving (`time / dist / angle`) | Stationary (`interval / radius / stop`) | Best For |
-| --- | --- | --- | --- |
-| `FilterConfig.highFrequency()` | `5s / 4m / 15°` | `10s / 30m / 90s` | Delivery dispatch, testing |
-| `FilterConfig.fieldShift()` *(default)* | `20s / 35m / 30°` | `180s / 45m / 180s` | 8–10h field employee shifts |
-| `FilterConfig.batterySaver()` | `60s / 75m / 45°` | `300s / 60m / 240s` | Long patrols, ultra low-power |
-
-All presets enforce strict spike safety (`35m / 55m / 75m` accuracy caps, `36 m/s` max speed, `15s` max fix age, and the 1-fix `SpikeGuard` boomerang confirmation buffer).
-
-```dart
-// Customize any single knob cleanly
-final custom = const FilterConfig.fieldShift().copyWith(
-  movingDistanceM: 50,
-  normalMaxAccuracyM: 30,
-  maxFixAgeS: 10,
-);
-```
-
-### Listen to live events
+### Listen to updates
 
 ```dart
 FlutterLocationTracking.onLocation.listen((point) {
@@ -151,54 +109,105 @@ FlutterLocationTracking.onLocation.listen((point) {
 });
 
 FlutterLocationTracking.onMotionChange.listen((state) {
-  print('Motion state: ${state.name}'); // moving | stationary
+  print('Motion: ${state.name}'); // moving | stationary
 });
 
 FlutterLocationTracking.onHealthChange.listen((health) {
-  print('PowerSave=${health.isPowerSaveMode}, Unrestricted=${health.isIgnoringBatteryOptimizations}');
+  print('Power saver: ${health.isPowerSaveMode}');
 });
 
 FlutterLocationTracking.onHeartbeat.listen((health) {
-  print('Heartbeat — unsynced=${health.unsyncedCount}, battery=${health.batteryPercent}%');
+  print('Unsynced: ${health.unsyncedCount}, battery: ${health.batteryPercent}%');
 });
 
+// Refresh expired auth tokens without stopping tracking
 FlutterLocationTracking.onAuthExpired.listen((statusCode) async {
-  final freshToken = await refreshMyJwt();
+  final token = await refreshToken();
   await FlutterLocationTracking.updateSyncHeaders({
-    'Authorization': 'Bearer $freshToken',
+    'Authorization': 'Bearer $token',
   });
 });
 ```
 
-### Sync Modes
-
-1. **`SyncPayloadMode.envelope` (recommended for custom APIs / RPCs):**
-   Posts a single JSON object containing device health (`device_id`, `session_id`, `is_tracking`, `gps_enabled`, `power_save_on`, `battery_unrestricted`, `exact_alarm_allowed`, `battery_pct`, `sent_at`) plus `points: [...]`.
-2. **`SyncPayloadMode.array` (for REST bulk endpoints like Supabase PostgREST):**
-   Posts a JSON array of point rows. Override column names via `SyncConfig.arrayFieldMap`, and optionally pass `statusWebhookUrl` to keep a separate device `last_seen_at` row fresh even when the Flutter UI is terminated.
-
-### Stop & Inspect Diagnostics
+### Stop tracking
 
 ```dart
-// Flush remaining offline points and stop cleanly
 await FlutterLocationTracking.stop(flushBeforeStop: true);
-
-// Inspect native ring-buffer logs (kills, restarts, failovers, HTTP errors)
-final logs = await FlutterLocationTracking.getLogs(limit: 200);
-for (final log in logs) {
-  print('[${log.level}] ${log.event}: ${log.message}');
-}
 ```
 
----
+### Filter presets
 
-## OS Limits & Honest Reliability Notes
-- **No app or SDK** on Android can bypass **Super Power Saving / Extreme Battery Saver** or user-enforced **OEM Smart Control** restrictions. Use `getHealthStatus()`, `getOemSetupGuide()`, and the built-in `open*Settings()` helpers to detect restrictions early and guide users directly to the right Settings screen.
-- **Play Store compliance:** Always show a clear prominent disclosure before requesting `ACCESS_BACKGROUND_LOCATION` and document your `FOREGROUND_SERVICE_LOCATION` justification in Play Console.
-- **Status (`0.1.0`):** Android engine is unit-tested and Gradle-verified; iOS engine is implemented and Swift-parsed — full Xcode device build and real-world 8-hour OEM benchmarks are planned before `1.0.0`.
+Use a built-in preset and customize any value with `copyWith`:
+
+| Preset | Moving (time / dist / angle) | Stationary (interval / radius / stop) | Best for |
+| --- | --- | --- | --- |
+| `FilterConfig.highFrequency()` | `5s / 4m / 15°` | `10s / 30m / 90s` | Delivery, live dispatch, testing |
+| `FilterConfig.fieldShift()` *(default)* | `20s / 35m / 30°` | `180s / 45m / 180s` | 8–10h field shifts |
+| `FilterConfig.batterySaver()` | `60s / 75m / 45°` | `300s / 60m / 240s` | Long patrols, low power |
+
+```dart
+final filter = const FilterConfig.fieldShift().copyWith(
+  movingDistanceM: 50,
+  normalMaxAccuracyM: 30,
+);
+```
+
+### Sync modes
+
+Set `payloadMode` on `SyncConfig`:
+
+- **`SyncPayloadMode.envelope`** *(default)* — Sends a single JSON object containing device/health metadata (`device_id`, `session_id`, `is_tracking`, `gps_enabled`, `power_save_on`, `battery_unrestricted`, `exact_alarm_allowed`, `battery_pct`, `sent_at`) and `points: [...]`.
+- **`SyncPayloadMode.array`** — Sends a JSON array of point objects (useful for REST bulk endpoints such as PostgREST / Supabase). Use `arrayFieldMap` to rename keys, and optionally set `statusWebhookUrl` to keep a device status row updated.
+
+Leave `SyncConfig.url` empty to store points locally in SQLite without HTTP uploads.
+
+### Diagnostics & OEM settings
+
+```dart
+final health = await FlutterLocationTracking.getHealthStatus();
+final unsynced = await FlutterLocationTracking.getUnsyncedCount();
+final logs = await FlutterLocationTracking.getLogs(limit: 100);
+
+// Show brand-specific battery setup guidance
+final guide = FlutterLocationTracking.getOemSetupGuide(health.manufacturer);
+await FlutterLocationTracking.openOemAutoStartSettings();
+
+// Trigger a manual sync
+await FlutterLocationTracking.syncNow();
+```
+
+## API Overview
+
+| Method / Stream | Description |
+| --- | --- |
+| `start(TrackingConfig)` | Starts background location tracking. |
+| `stop({flushBeforeStop})` | Stops tracking and optionally flushes queued points. |
+| `isTracking()` | Returns whether a tracking session is active. |
+| `syncNow()` | Immediately uploads queued unsynced points. |
+| `updateSyncHeaders(headers)` | Updates HTTP sync headers without restarting tracking. |
+| `getPoints({sessionId, limit, offset})` | Reads stored points from the native SQLite queue. |
+| `getUnsyncedCount()` | Returns the number of points pending upload. |
+| `getHealthStatus()` | Returns GPS, battery, power-saver, and queue status. |
+| `getLogs({limit})` / `clearLogs()` | Reads or clears the native diagnostic log buffer. |
+| `getOemSetupGuide(manufacturer)` | Returns brand-specific Android background setup steps. |
+| `requestIgnoreBatteryOptimizations()` | Opens the Android battery exemption prompt. |
+| `open*Settings()` | Opens power saver, battery, exact alarm, OEM, or app settings. |
+| `onLocation` | Stream of accepted `GeoPoint` updates while the UI is active. |
+| `onMotionChange` | Stream of `MotionState` changes (`moving` / `stationary`). |
+| `onHealthChange` | Stream of device/tracking health changes. |
+| `onHeartbeat` | Periodic `HealthStatus` stream at `heartbeatIntervalS`. |
+| `onAuthExpired` | Emitted on HTTP `401` so auth headers can be refreshed. |
+
+## Notes
+
+- **Android power limits:** No app or plugin can bypass Extreme Battery Saver / Super Power Saving or user-enforced OEM background freezes. Use `getHealthStatus()` and the OEM settings helpers to inform users before tracking starts.
+- **Google Play policy:** Always display a clear prominent disclosure before requesting `ACCESS_BACKGROUND_LOCATION` and justify `FOREGROUND_SERVICE_LOCATION` in Play Console.
+- **Maturity (`0.1.x`):** Android and iOS native engines are implemented; verify on target physical devices (especially OEM Android phones and Xcode-signed iOS builds) before production rollout.
 
 ## Example
-See the runnable demo app in [`example/`](example/) demonstrating permissions disclosure, Start/Stop, health status, OEM settings launch, manual sync, and native log viewing.
+
+See the [example app](example/) for a complete demo covering disclosure, start/stop, health status, OEM settings, manual sync, and log inspection.
 
 ## License
-Apache License 2.0 — see [LICENSE](LICENSE).
+
+Licensed under the [Apache License 2.0](LICENSE).
