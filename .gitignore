@@ -1,0 +1,36 @@
+# OS & IDE
+.DS_Store
+.idea/
+.vscode/
+*.iml
+
+# Dart / Flutter
+.dart_tool/
+.packages
+.flutter-plugins
+.flutter-plugins-dependencies
+build/
+coverage/
+example/.dart_tool/
+example/build/
+example/.flutter-plugins*
+
+# Android / Gradle
+android/.gradle/
+android/local.properties
+android/.kotlin/
+*.class
+*.apk
+*.aab
+
+# iOS
+ios/Pods/
+ios/.symlinks/
+DerivedData/
+
+# Temp / DB
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.log

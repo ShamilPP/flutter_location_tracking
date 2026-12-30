@@ -1,0 +1,15 @@
+name: flutter_location_tracking_example
+description: Example app demonstrating flutter_location_tracking.
+publish_to: 'none'
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_location_tracking:
+    path: ../
+
+flutter:
+  uses-material-design: true
